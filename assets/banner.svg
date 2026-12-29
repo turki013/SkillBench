@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="360" viewBox="0 0 1280 360" role="img" aria-label="Skill-Bench: does your agent skill actually help? One dataset, two runs, with and without the skill.">
+<rect width="1280" height="360" rx="20" fill="#0b1c26"/>
+<text x="64" y="134" font-family="-apple-system,Segoe UI,Helvetica,Arial,sans-serif" font-size="84" font-weight="800" fill="#f1f7f8" letter-spacing="-2">Skill-Bench</text>
+<text x="68" y="196" font-family="-apple-system,Segoe UI,Helvetica,Arial,sans-serif" font-size="30" font-weight="600" fill="#5eead4" >Does your agent skill actually help?</text>
+<text x="68" y="250" font-family="-apple-system,Segoe UI,Helvetica,Arial,sans-serif" font-size="23" font-weight="400" fill="#9fb6c1" >Same model. Same data.</text>
+<text x="68" y="284" font-family="-apple-system,Segoe UI,Helvetica,Arial,sans-serif" font-size="23" font-weight="400" fill="#9fb6c1" >Scored by rules, not by an LLM judge.</text>
+<g fill="none" stroke-width="4" stroke-linecap="round"><path d="M788 180C850 180 840 104 908 104" stroke="#2dd4bf"/><path d="M788 180C850 180 840 256 908 256" stroke="#64808f"/></g>
+<rect x="642" y="110" width="146" height="140" rx="14" fill="#122a37" stroke="#2b4d5e" stroke-width="2"/>
+<rect x="662" y="130" width="30" height="11" rx="3" fill="#5eead4"/>
+<rect x="700" y="130" width="30" height="11" rx="3" fill="#5eead4"/>
+<rect x="738" y="130" width="30" height="11" rx="3" fill="#5eead4"/>
+<rect x="662" y="150" width="30" height="11" rx="3" fill="#365b6d"/>
+<rect x="700" y="150" width="30" height="11" rx="3" fill="#365b6d"/>
+<rect x="738" y="150" width="30" height="11" rx="3" fill="#365b6d"/>
+<rect x="662" y="170" width="30" height="11" rx="3" fill="#365b6d"/>
+<rect x="700" y="170" width="30" height="11" rx="3" fill="#365b6d"/>
+<rect x="738" y="170" width="30" height="11" rx="3" fill="#365b6d"/>
+<rect x="662" y="190" width="30" height="11" rx="3" fill="#365b6d"/>
+<rect x="700" y="190" width="30" height="11" rx="3" fill="#365b6d"/>
+<rect x="738" y="190" width="30" height="11" rx="3" fill="#365b6d"/>
+<text x="715" y="232" font-family="-apple-system,Segoe UI,Helvetica,Arial,sans-serif" font-size="17" font-weight="400" fill="#9fb6c1" text-anchor="middle">one dataset</text>
+<rect x="908" y="60" width="308" height="88" rx="14" fill="#0f3436" stroke="#2dd4bf" stroke-width="2"/>
+<text x="934" y="97" font-family="-apple-system,Segoe UI,Helvetica,Arial,sans-serif" font-size="25" font-weight="700" fill="#f1f7f8" >With skill</text>
+<text x="934" y="126" font-family="-apple-system,Segoe UI,Helvetica,Arial,sans-serif" font-size="17" font-weight="400" fill="#9fb6c1" >identical files, SHA-256 checked</text>
+<rect x="908" y="212" width="308" height="88" rx="14" fill="#132631" stroke="#64808f" stroke-width="2"/>
+<text x="934" y="249" font-family="-apple-system,Segoe UI,Helvetica,Arial,sans-serif" font-size="25" font-weight="700" fill="#f1f7f8" >Without skill</text>
+<text x="934" y="278" font-family="-apple-system,Segoe UI,Helvetica,Arial,sans-serif" font-size="17" font-weight="400" fill="#9fb6c1" >identical files, SHA-256 checked</text>
+</svg>

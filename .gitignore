@@ -1,0 +1,14 @@
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/
+build/
+dist/
+*.spec
+runs/
+.skillbench_session.json
+bench_config.json
+SELFTEST_README.md
+*.egg-info/
+.env
