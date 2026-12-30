@@ -12,7 +12,7 @@ from . import runner as RN
 from . import shell as SH
 from . import theme as TH
 from . import ui as UI
-from .config import DEFAULT_RESULTS_PATH, BenchConfig, Contestant
+from .config import DEFAULT_RESULTS_PATH, BenchConfig, Contestant, normalize_readme_path
 
 
 def _run_and_report(cfg: BenchConfig, base_dir: Path, run_dir: Path | None, jobs: int,
@@ -31,7 +31,11 @@ def _run_and_report(cfg: BenchConfig, base_dir: Path, run_dir: Path | None, jobs
         runner.run()
     finally:
         rui.finish()
-    artifacts = R.write_all_reports(rdir, readme_path=Path(readme_override) if readme_override else None)
+    report_readme: Path | str | None = None
+    if readme_override is not None:
+        normalized = normalize_readme_path(readme_override)
+        report_readme = Path(normalized) if normalized is not None else "none"
+    artifacts = R.write_all_reports(rdir, readme_path=report_readme)
     TH.render_run_complete(console, artifacts["summary"], artifacts)
     return rdir, artifacts
 
@@ -64,8 +68,8 @@ def cmd_wizard(args: argparse.Namespace) -> int:
 
 def cmd_run(args: argparse.Namespace) -> int:
     cfg = BenchConfig.load(args.config)
-    if args.readme:
-        cfg.readme_path = args.readme
+    if args.readme is not None:
+        cfg.readme_path = normalize_readme_path(args.readme)
     _run_and_report(cfg, Path.cwd(), Path(args.resume) if args.resume else None, jobs=args.jobs,
                     readme_override=args.readme)
     return 0
@@ -135,7 +139,11 @@ def cmd_selftest(args: argparse.Namespace) -> int:
 def cmd_report(args: argparse.Namespace) -> int:
     rdir = Path(args.run_dir)
     cfg = BenchConfig.load(rdir / "config.json")
-    artifacts = R.write_all_reports(rdir, readme_path=Path(args.readme) if args.readme else None)
+    report_readme: Path | str | None = None
+    if args.readme is not None:
+        normalized = normalize_readme_path(args.readme)
+        report_readme = Path(normalized) if normalized is not None else "none"
+    artifacts = R.write_all_reports(rdir, readme_path=report_readme)
     TH.render_summary_dashboard(TH.make_console(), artifacts["summary"], artifacts, lang=cfg.lang)
     return 0
 

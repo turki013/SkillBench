@@ -23,7 +23,7 @@ from . import report as R
 from . import runner as RN
 from . import theme as TH
 from . import ui as UI
-from .config import DEFAULT_RESULTS_PATH, BenchConfig, Contestant
+from .config import DEFAULT_RESULTS_PATH, BenchConfig, Contestant, normalize_readme_path
 
 PT_THEME = PTStyle.from_dict({
     "prompt": "bold #E07A5F",
@@ -809,12 +809,10 @@ class BenchShell:
             self.cfg.exec_timeout_s = max(10, int(rest[0]))
             self.console.print(f"  [bold {TH.EMERALD}]● exec_timeout_s = {self.cfg.exec_timeout_s}s[/]")
         elif sub == "readme":
-            raw = " ".join(rest).strip()
-            if not raw or raw.lower() in ("none", "off", "null", "false"):
-                self.cfg.readme_path = None
+            self.cfg.readme_path = normalize_readme_path(" ".join(rest))
+            if self.cfg.readme_path is None:
                 self.console.print(f"  [bold {TH.EMERALD}]● readme_path = None (run directory only)[/]")
             else:
-                self.cfg.readme_path = raw
                 self.console.print(f"  [bold {TH.EMERALD}]● readme_path = {self.cfg.readme_path}[/]")
         elif sub == "lang" and rest and rest[0].lower() in ("ar", "en"):
             self.cfg.lang = rest[0].lower()
@@ -861,10 +859,11 @@ class BenchShell:
         self.last_run_dir = str(rdir)
         self.save_session()
         raw_readme = readme_override if readme_override is not None else cfg.readme_path
-        if raw_readme is None or str(raw_readme).strip().lower() in ("", "none", "off", "null", "false"):
+        normalized_readme = normalize_readme_path(raw_readme)
+        if normalized_readme is None:
             target_readme: Path | None = None
         else:
-            p = Path(str(raw_readme).strip())
+            p = Path(normalized_readme)
             target_readme = p if p.is_absolute() else self.base_dir / p
             if not target_readme.exists():
                 target_readme.parent.mkdir(parents=True, exist_ok=True)
@@ -964,7 +963,11 @@ class BenchShell:
             self.console.print(f"[{TH.ROSE}]Not a valid run directory: {rdir}[/]")
             return
         cfg = BenchConfig.load(rdir / "config.json")
-        artifacts = R.write_all_reports(rdir, readme_path=readme)
+        report_readme: Path | str | None = None
+        if readme is not None:
+            normalized = normalize_readme_path(readme)
+            report_readme = Path(normalized) if normalized is not None else "none"
+        artifacts = R.write_all_reports(rdir, readme_path=report_readme)
         TH.render_summary_dashboard(self.console, artifacts["summary"], artifacts, lang=cfg.lang)
 
     def _cmd_logs(self, args: list[str]) -> None:

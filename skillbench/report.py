@@ -8,7 +8,7 @@ from pathlib import Path
 import numpy as np
 
 from . import stats as ST
-from .config import BenchConfig
+from .config import BenchConfig, normalize_readme_path
 
 README_START = "<!-- SKILLBENCH:START -->"
 README_END = "<!-- SKILLBENCH:END -->"
@@ -496,7 +496,8 @@ def write_all_reports(run_dir: Path, readme_path: Path | str | None = None) -> d
     md = build_markdown_report(summary, cfg, lang=cfg.lang)
     (run_dir / "report.md").write_text(md, encoding="utf-8", newline="\n")
     raw_readme = readme_path if readme_path is not None else cfg.readme_path
-    if raw_readme is None or str(raw_readme).strip().lower() in ("", "none", "off", "null", "false"):
+    normalized_readme = normalize_readme_path(raw_readme)
+    if normalized_readme is None:
         return {
             "summary": summary,
             "report_md": str(run_dir / "report.md"),
@@ -504,7 +505,7 @@ def write_all_reports(run_dir: Path, readme_path: Path | str | None = None) -> d
             "readme": None,
             "readme_action": "skipped",
         }
-    target_readme = Path(raw_readme)
+    target_readme = Path(normalized_readme)
     block = build_readme_block(summary, cfg, lang=cfg.lang)
     readme_action = update_readme(target_readme, block)
     return {"summary": summary, "report_md": str(run_dir / "report.md"), "summary_json": str(run_dir / "summary.json"),

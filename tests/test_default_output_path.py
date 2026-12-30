@@ -168,3 +168,38 @@ def test_skip_external_markdown_via_config_and_report(tmp_path: Path, disabled_v
     TH.render_run_complete(con, artifacts["summary"], artifacts)
     rendered = con.file.getvalue()
     assert "skipped" in rendered or "run dir only" in rendered
+
+
+@pytest.mark.parametrize("cli_value", ["none", "NONE", ""])
+def test_cli_run_readme_none_normalizes_config_and_dashboard(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cli_value: str
+):
+    import json
+
+    readme = tmp_path / "README.md"
+    original = b"# Keep Untouched\n"
+    readme.write_bytes(original)
+
+    cfg = _make_cfg(tmp_path, out_dir="runs")
+    cfg_path = tmp_path / "bench_config.json"
+    cfg.save(cfg_path)
+
+    monkeypatch.chdir(tmp_path)
+    rc = cli.main(["run", "--config", str(cfg_path), "--readme", cli_value, "--jobs", "1"])
+    assert rc == 0
+
+    assert readme.read_bytes() == original
+    assert not (tmp_path / DEFAULT_RESULTS_PATH).exists()
+    assert not (tmp_path / "none").exists()
+
+    run_dirs = sorted((tmp_path / "runs").iterdir())
+    assert len(run_dirs) == 1
+    run_cfg_raw = json.loads((run_dirs[0] / "config.json").read_text(encoding="utf-8"))
+    assert run_cfg_raw["readme_path"] is None
+
+    loaded_cfg = BenchConfig.load(run_dirs[0] / "config.json")
+    assert loaded_cfg.readme_path is None
+
+    con = _console()
+    TH.render_hero_dashboard(con, loaded_cfg, [], None, tmp_path)
+    assert "run dir only" in con.file.getvalue()
