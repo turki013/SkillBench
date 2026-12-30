@@ -133,7 +133,7 @@ runs/<timestamp>_<title>/
 └── cells/              responses, scripts and predictions
 ```
 
-A run also writes a results section into `README.md` by default. Point it elsewhere with `/config readme <path>` so your project page stays clean.
+A run writes a results summary to `BENCHMARK_RESULTS.md` by default, leaving `README.md` untouched. To opt into updating `README.md`, use `/config readme README.md` (or `--readme README.md`). Pass `/config readme none` to write only inside the run directory.
 
 ## Limitations
 

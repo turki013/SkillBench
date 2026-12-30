@@ -126,7 +126,7 @@ COMMANDS_SPEC: list[dict] = [
         "name": "/config",
         "cat": "data",
         "usage": "/config [show|reps|seed|temp|jobs|timeout|readme|lang|title|save|load]",
-        "en": "Configure repetitions, seed, parallel jobs, README path, or save/load JSON",
+        "en": "Configure repetitions, seed, parallel jobs, results path, or save/load JSON",
         "ar": "ضبط عدد التكرارات، البذرة، التوازي، مسار README، أو حفظ/تحميل الإعدادات",
         "subs": {
             "show": ("Display all active benchmark parameters", "عرض كافة الإعدادات الحالية"),
@@ -136,7 +136,7 @@ COMMANDS_SPEC: list[dict] = [
             "max_tokens": ("<N>  Max output tokens per LLM call (default 16384)", "Max output tokens"),
             "jobs": ("<N>  Parallel worker threads (default 2)", "Parallel worker threads"),
             "timeout": ("<sec>  Per-script execution timeout (default 600)", "<sec>  مهلة تنفيذ كل سكربت بالثواني"),
-            "readme": ("<path>  Target README.md for auto-injected results", "<path>  مسار README لتحديث النتائج تلقائياً"),
+            "readme": ("<path|none>  Markdown results path (default BENCHMARK_RESULTS.md; README.md to opt in)", "<path|none>  مسار نتائج Markdown (الافتراضي BENCHMARK_RESULTS.md؛ استخدم README.md للتحديث الاختياري)"),
             "lang": ("<ar|en>  Switch UI and report language", "<ar|en>  تبديل لغة الواجهة والتقرير"),
             "title": ("<text>  Set benchmark report title", "<text>  تغيير عنوان البنشمارك"),
             "save": ("[path]  Save config JSON (default bench_config.json)", "[path]  حفظ الإعدادات في ملف JSON"),
@@ -163,8 +163,8 @@ COMMANDS_SPEC: list[dict] = [
         "name": "/run",
         "cat": "run",
         "usage": "/run [jobs=<N>] [readme=<path>]",
-        "en": "Execute the paired benchmark on identical data & update README.md",
-        "ar": "Execute the paired benchmark on identical data & update README.md",
+        "en": "Execute the paired benchmark on identical data & write BENCHMARK_RESULTS.md",
+        "ar": "Execute the paired benchmark on identical data & write BENCHMARK_RESULTS.md",
         "subs": {},
         "examples": ["/run", "/run jobs=2", "/run readme=README.md"],
     },
@@ -201,8 +201,8 @@ COMMANDS_SPEC: list[dict] = [
         "name": "/report",
         "cat": "run",
         "usage": "/report [run_dir] [readme=<path>]",
-        "en": "Render visual dashboard & re-inject benchmark tables into README.md",
-        "ar": "عرض لوحة النتائج وإعادة توليد التقرير وتحديث README.md لأي تشغيل سابق",
+        "en": "Render visual dashboard & re-write Markdown results (default BENCHMARK_RESULTS.md)",
+        "ar": "عرض لوحة النتائج وإعادة توليد التقرير ونتائج Markdown (الافتراضي BENCHMARK_RESULTS.md)",
         "subs": {},
         "examples": ["/report", "/report runs\\20261229-170000_bench"],
     },
@@ -374,13 +374,17 @@ def render_hero_dashboard(
     if session_restored:
         skill.append("\nSession restored", style=f"bold {EMERALD}")
 
-    readme_path = Path(cfg.readme_path)
-    if not readme_path.is_absolute():
-        readme_path = cwd / readme_path
-    skill.append("\nMarkdown  ", style=SUBTLE)
-    skill.append(readme_path.name, style=ICE)
-    skill.append("  | ready" if readme_path.exists() else "  | created on run",
-                 style=EMERALD if readme_path.exists() else AMBER)
+    if cfg.readme_path:
+        readme_path = Path(cfg.readme_path)
+        if not readme_path.is_absolute():
+            readme_path = cwd / readme_path
+        skill.append("\nMarkdown  ", style=SUBTLE)
+        skill.append(readme_path.name, style=ICE)
+        skill.append("  | ready" if readme_path.exists() else "  | created on run",
+                     style=EMERALD if readme_path.exists() else AMBER)
+    else:
+        skill.append("\nMarkdown  ", style=SUBTLE)
+        skill.append("run dir only", style=MUTED)
     skill.append("\nWorkspace  ", style=SUBTLE)
     skill.append(str(cwd), style=MUTED)
 
@@ -705,7 +709,7 @@ def render_status(console: Console, cfg: BenchConfig, skill_info: dict | None, j
     tbl.add_row("Repetitions × Seed", f"{cfg.repetitions} reps  ·  seed={cfg.seed}  ·  total cells={total_cells}")
     tbl.add_row("LLM / Execution", f"temperature={cfg.temperature}  ·  max_tokens={cfg.max_tokens}  ·  "
                                    f"timeout={cfg.exec_timeout_s}s  ·  jobs={jobs}")
-    tbl.add_row("README target", cfg.readme_path)
+    tbl.add_row("Results MD", cfg.readme_path or "none (run dir only)")
     tbl.add_row("Language", cfg.lang)
     console.print(tbl)
     console.print()
@@ -1071,7 +1075,7 @@ def render_summary_dashboard(console: Console, summary: dict, artifacts: dict, l
     out_t = Text.from_markup(
         f"[bold {EMERALD}]●[/] [{SUBTLE}]Full report  :[/] [{ICE}]{artifacts['report_md']}[/]\n"
         f"[bold {EMERALD}]●[/] [{SUBTLE}]JSON summary :[/] [{ICE}]{artifacts['summary_json']}[/]\n"
-        f"[bold {EMERALD}]●[/] [{SUBTLE}]README       :[/] [{ICE}]{artifacts['readme']}[/] [{MUTED}]({artifacts['readme_action']})[/]"
+        f"[bold {EMERALD}]●[/] [{SUBTLE}]Results MD   :[/] [{ICE}]{artifacts['readme'] or 'skipped'}[/] [{MUTED}]({artifacts['readme_action']})[/]"
     )
     console.print(Panel(out_t, title=f"[bold {EMERALD}] Artifacts Saved [/]", border_style=EMERALD,
                         box=box.ROUNDED, padding=(0, 2)))
@@ -1116,7 +1120,7 @@ def render_run_complete(console: Console, summary: dict, artifacts: dict) -> Non
     outputs.add_column(style=f"bold {SKY}", width=12, no_wrap=True)
     outputs.add_column(style=SUBTLE, ratio=1)
     outputs.add_row("REPORT", artifacts.get("report_md", "-"))
-    outputs.add_row("README", artifacts.get("readme", "-"))
+    outputs.add_row("RESULTS MD", artifacts.get("readme") or "skipped")
     outputs.add_row("DETAIL LOG", str(Path(artifacts.get("report_md", "-")).with_name("run.log")))
     content = Group(
         Text("Benchmark complete", style=f"bold {EMERALD}"),

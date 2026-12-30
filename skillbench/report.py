@@ -487,7 +487,7 @@ def update_readme(readme_path: Path, block: str) -> str:
     return "appended"
 
 
-def write_all_reports(run_dir: Path, readme_path: Path | None = None) -> dict:
+def write_all_reports(run_dir: Path, readme_path: Path | str | None = None) -> dict:
     run_dir = Path(run_dir)
     cfg = BenchConfig.load(run_dir / "config.json")
     summary = summarise_run(run_dir)
@@ -495,7 +495,16 @@ def write_all_reports(run_dir: Path, readme_path: Path | None = None) -> dict:
                                           encoding="utf-8", newline="\n")
     md = build_markdown_report(summary, cfg, lang=cfg.lang)
     (run_dir / "report.md").write_text(md, encoding="utf-8", newline="\n")
-    target_readme = Path(readme_path) if readme_path else Path(cfg.readme_path)
+    raw_readme = readme_path if readme_path is not None else cfg.readme_path
+    if raw_readme is None or str(raw_readme).strip().lower() in ("", "none", "off", "null", "false"):
+        return {
+            "summary": summary,
+            "report_md": str(run_dir / "report.md"),
+            "summary_json": str(run_dir / "summary.json"),
+            "readme": None,
+            "readme_action": "skipped",
+        }
+    target_readme = Path(raw_readme)
     block = build_readme_block(summary, cfg, lang=cfg.lang)
     readme_action = update_readme(target_readme, block)
     return {"summary": summary, "report_md": str(run_dir / "report.md"), "summary_json": str(run_dir / "summary.json"),

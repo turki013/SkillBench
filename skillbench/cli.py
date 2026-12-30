@@ -12,7 +12,7 @@ from . import runner as RN
 from . import shell as SH
 from . import theme as TH
 from . import ui as UI
-from .config import BenchConfig, Contestant
+from .config import DEFAULT_RESULTS_PATH, BenchConfig, Contestant
 
 
 def _run_and_report(cfg: BenchConfig, base_dir: Path, run_dir: Path | None, jobs: int,
@@ -172,20 +172,20 @@ def build_parser() -> argparse.ArgumentParser:
 
     w = sub.add_parser("wizard", help="Linear guided wizard to configure & run a benchmark")
     w.add_argument("--save", default="bench_config.json", help="Path to write config JSON")
-    w.add_argument("--readme", default="README.md", help="README path to inject benchmark table")
+    w.add_argument("--readme", default=DEFAULT_RESULTS_PATH, help="Markdown results path (defaults to BENCHMARK_RESULTS.md; pass README.md to opt in)")
     w.add_argument("--jobs", type=int, default=1, help="Parallel worker threads")
     w.add_argument("--run", action="store_true", help="Run immediately without asking")
 
     r = sub.add_parser("run", help="Run a saved benchmark config JSON")
     r.add_argument("--config", required=True, help="Path to config JSON")
     r.add_argument("--resume", help="Existing run directory to resume")
-    r.add_argument("--readme", help="Override README path")
+    r.add_argument("--readme", help="Optional Markdown results path (e.g. README.md to opt in, or 'none' to skip)")
     r.add_argument("--jobs", type=int, default=1, help="Parallel worker threads")
 
     rs = sub.add_parser("resume", help="Resume the latest (or specified) interrupted/errored run")
     rs.add_argument("run_dir", nargs="?", help="Optional run directory (defaults to latest incomplete/errored run)")
     rs.add_argument("--retry-errors", action="store_true", help="Retry provider_error / harness_error cells")
-    rs.add_argument("--readme", help="Override README path")
+    rs.add_argument("--readme", help="Optional Markdown results path (e.g. README.md to opt in, or 'none' to skip)")
     rs.add_argument("--jobs", type=int, default=2, help="Parallel worker threads")
 
     st = sub.add_parser("selftest", help="Offline self-test with mock-careful vs mock-naive")
@@ -200,7 +200,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     rp = sub.add_parser("report", help="Re-generate report.md, summary.json, and README block from a run")
     rp.add_argument("run_dir", help="Path to a completed run directory")
-    rp.add_argument("--readme", help="Override README path")
+    rp.add_argument("--readme", help="Optional Markdown results path (e.g. README.md to opt in, or 'none' to skip)")
 
     ls = sub.add_parser("list", help="List datasets, providers, and detected local models/skills")
     ls.add_argument("--lang", choices=["en", "ar"], default="en")

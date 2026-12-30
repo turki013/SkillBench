@@ -7,6 +7,8 @@ from pathlib import Path
 
 from .scoring import DEFAULT_WEIGHTS
 
+DEFAULT_RESULTS_PATH = "BENCHMARK_RESULTS.md"
+
 
 @dataclass
 class Contestant:
@@ -37,7 +39,7 @@ class BenchConfig:
     weights: dict = field(default_factory=lambda: dict(DEFAULT_WEIGHTS))
     n_boot: int = 5000
     out_dir: str = "runs"
-    readme_path: str = "README.md"
+    readme_path: str | None = DEFAULT_RESULTS_PATH
     lang: str = "en"
     title: str = "SeniorDS Skill Benchmark"
 
