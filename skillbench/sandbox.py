@@ -64,7 +64,7 @@ def build_docker_command(
     docker_bin: str = "docker",
 ) -> list[str]:
     """Build a hardened `docker run` command with no network, read-only root/data, and resource limits."""
-    return [
+    cmd = [
         docker_bin,
         "run",
         "--rm",
@@ -84,6 +84,14 @@ def build_docker_command(
         str(memory),
         "--pids-limit",
         str(pids_limit),
+    ]
+    if hasattr(os, "getuid") and hasattr(os, "getgid"):
+        cmd.extend(["--user", f"{os.getuid()}:{os.getgid()}"])
+    cmd.extend([
+        "-e",
+        "HOME=/tmp",
+        "-e",
+        "MPLCONFIGDIR=/tmp/matplotlib",
         "-e",
         "PYTHONHASHSEED=0",
         "-e",
@@ -104,7 +112,8 @@ def build_docker_command(
         "python",
         "-c",
         _DOCKER_BOOTSTRAP,
-    ]
+    ])
+    return cmd
 
 
 def _remove_container(docker_bin: str, container_name: str) -> None:
@@ -188,7 +197,15 @@ def _execute_docker(
     work = Path(tempfile.mkdtemp(prefix="skillbench_work_"))
     container_name = f"skillbench-{os.getpid()}-{uuid.uuid4().hex[:12]}"
     try:
-        (script_dir / "solution.py").write_text(code, encoding="utf-8")
+        script_file = script_dir / "solution.py"
+        script_file.write_text(code, encoding="utf-8")
+        if hasattr(os, "getuid"):
+            try:
+                os.chmod(script_dir, 0o755)
+                os.chmod(script_file, 0o644)
+                os.chmod(work, 0o700)
+            except OSError:
+                pass
         cmd = build_docker_command(
             public_dir,
             script_dir,
@@ -237,11 +254,20 @@ def _execute_docker(
         after: dict[str, str | None] = {}
         for n in expected_hashes:
             wpath = work / n
-            if os.path.lexists(wpath) and not wpath.is_symlink():
-                after[n] = sha256_file(wpath) if wpath.is_file() else None
+            if not os.path.lexists(wpath):
+                after[n] = None
+            elif wpath.is_symlink():
+                try:
+                    target = os.readlink(wpath)
+                except OSError:
+                    target = None
+                if target == f"/data/{n}":
+                    ppath = public_dir / n
+                    after[n] = sha256_file(ppath) if ppath.exists() else None
+                else:
+                    after[n] = None
             else:
-                ppath = public_dir / n
-                after[n] = sha256_file(ppath) if ppath.exists() else None
+                after[n] = sha256_file(wpath) if wpath.is_file() else None
 
         (keep_dir / "stdout.txt").write_text(out[-200_000:], encoding="utf-8")
         (keep_dir / "stderr.txt").write_text(err[-200_000:], encoding="utf-8")

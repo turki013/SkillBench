@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import random
 import re
+import shutil
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -89,6 +90,11 @@ class Runner:
                                  f"train.csv sha256 {unit['public_sha256']['train.csv'][:12]}")
         self.log("ready", f"{len(self.units)} dataset units materialised and SHA-256 verified")
         if self.cfg.sandbox == "docker":
+            if not shutil.which("docker"):
+                raise X.SandboxError(
+                    "Docker sandbox requested (--sandbox docker) but 'docker' executable was not found in PATH. "
+                    "Install/start Docker or explicitly pass --sandbox none."
+                )
             self.log(
                 "info",
                 f"sandbox: docker (image={self.cfg.sandbox_image}, cpus={self.cfg.sandbox_cpus}, "
@@ -206,6 +212,8 @@ class Runner:
             self.log("start", f"{key[0]} rep{key[1]} | {c.display}")
             try:
                 rec = self.run_cell(key, c)
+            except X.SandboxError:
+                raise
             except Exception as e:  # noqa: BLE001 - keep the run alive, record the harness error
                 rec = {"dataset": key[0], "rep": key[1], "label": c.label, "status": "harness_error",
                        "error": f"{type(e).__name__}: {e}", "score": None, "attempts": []}

@@ -109,14 +109,18 @@ def test_build_docker_command_security_flags(tmp_path: Path, monkeypatch):
     assert cmd[cmd.index("-w") + 1] == "/work"
     assert "custom-sandbox:1.0" in cmd
 
-    # Zero host secrets forwarded via -e
+    # Zero host secrets forwarded via -e; writable HOME/MPLCONFIGDIR on /tmp tmpfs
     env_args = [cmd[i + 1] for i, tok in enumerate(cmd) if tok == "-e"]
     assert env_args == [
+        "HOME=/tmp",
+        "MPLCONFIGDIR=/tmp/matplotlib",
         "PYTHONHASHSEED=0",
         "PYTHONIOENCODING=utf-8",
         "MPLBACKEND=Agg",
         "OMP_NUM_THREADS=4",
     ]
+    if hasattr(os, "getuid") and hasattr(os, "getgid"):
+        assert cmd[cmd.index("--user") + 1] == f"{os.getuid()}:{os.getgid()}"
     joined = " ".join(cmd)
     assert "sk-super-secret-value" not in joined
     assert "ghp-top-secret-token" not in joined
@@ -377,6 +381,76 @@ def test_shell_warns_before_first_unsandboxed_run(tmp_path: Path, monkeypatch):
     buf.seek(0)
     sh._run_cfg(sh.cfg, jobs=1, resume_dir=tmp_path / "runs" / "r2")
     assert "UNSANDBOXED HOST EXECUTION" not in buf.getvalue()
+
+
+def test_docker_detects_unlinked_and_retargeted_symlink_inputs(tmp_path: Path, monkeypatch):
+    pub, hashes = _make_public_dir(tmp_path)
+    monkeypatch.setattr(shutil, "which", lambda _name: "docker")
+
+    # 1) Unlinked / missing /work/train.csv -> inputs_modified_by_script is True
+    def fake_run_unlink(cmd, **kwargs):
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(subprocess, "run", fake_run_unlink)
+    rec_missing = X.execute("pass", pub, tmp_path / "k_missing", 10, hashes, sandbox="docker")
+    assert rec_missing["inputs_modified_by_script"] is True
+
+    # 2) Retargeted symlink /work/train.csv -> /tmp/evil.csv -> inputs_modified_by_script is True
+    def fake_run_create(cmd, **kwargs):
+        if cmd[1] == "run":
+            mounts = [cmd[i + 1] for i, tok in enumerate(cmd) if tok == "-v"]
+            work_dir = {_parse_mount(m)[1]: _parse_mount(m)[0] for m in mounts}["/work"]
+            (work_dir / "train.csv").write_text("placeholder", encoding="utf-8")
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(subprocess, "run", fake_run_create)
+    orig_is_symlink = Path.is_symlink
+
+    def fake_is_symlink(self: Path) -> bool:
+        return True if self.name == "train.csv" else orig_is_symlink(self)
+
+    with mock.patch.object(Path, "is_symlink", autospec=True, side_effect=fake_is_symlink):
+        monkeypatch.setattr(os, "readlink", lambda _p: "/tmp/evil.csv")
+        rec_retarget = X.execute("pass", pub, tmp_path / "k_retarget", 10, hashes, sandbox="docker")
+        assert rec_retarget["inputs_modified_by_script"] is True
+
+        # 3) Untouched bootstrap symlink /work/train.csv -> /data/train.csv -> False
+        monkeypatch.setattr(os, "readlink", lambda _p: "/data/train.csv")
+        rec_clean = X.execute("pass", pub, tmp_path / "k_clean", 10, hashes, sandbox="docker")
+        assert rec_clean["inputs_modified_by_script"] is False
+
+
+def test_runner_fails_fast_on_missing_docker(tmp_path: Path, monkeypatch):
+    from skillbench import runner as RN
+
+    sk = tmp_path / "SKILL.md"
+    sk.write_text("# skill\n", encoding="utf-8")
+    cfg = BenchConfig(
+        contestants=[
+            Contestant("a", "mock", "mock-careful", True),
+            Contestant("b", "mock", "mock-naive", False),
+        ],
+        datasets=[{"kind": "synthetic", "name": "noise_control", "size": "small"}],
+        repetitions=1,
+        skill_path=str(sk),
+        sandbox="docker",
+    )
+    monkeypatch.setattr(shutil, "which", lambda _name: None)
+
+    runner = RN.Runner(cfg, tmp_path / "runs" / "r1", jobs=1)
+    with pytest.raises(X.SandboxError, match="not found in PATH"):
+        runner.prepare()
+
+    # Also verify Runner.run() re-raises SandboxError instead of swallowing it as harness_error
+    runner.units = {("noise_control", 0): {}}
+    monkeypatch.setattr(
+        runner,
+        "run_cell",
+        lambda _key, _c: (_ for _ in ()).throw(X.SandboxError("docker daemon down")),
+    )
+    with pytest.raises(X.SandboxError, match="docker daemon down"):
+        runner.run()
+
     assert called_runs == 2
 
 
@@ -412,3 +486,73 @@ def test_shell_skips_warning_when_sandbox_docker(tmp_path: Path, monkeypatch):
     buf.seek(0)
     sh._run_cfg(sh.cfg, jobs=1)
     assert "UNSANDBOXED HOST EXECUTION" not in buf.getvalue()
+
+
+def test_docker_detects_unlinked_and_retargeted_symlink_inputs(tmp_path: Path, monkeypatch):
+    pub, hashes = _make_public_dir(tmp_path)
+    monkeypatch.setattr(shutil, "which", lambda _name: "docker")
+
+    # 1) Unlinked / missing /work/train.csv -> inputs_modified_by_script is True
+    def fake_run_unlink(cmd, **kwargs):
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(subprocess, "run", fake_run_unlink)
+    rec_missing = X.execute("pass", pub, tmp_path / "k_missing", 10, hashes, sandbox="docker")
+    assert rec_missing["inputs_modified_by_script"] is True
+
+    # 2) Retargeted symlink /work/train.csv -> /tmp/evil.csv -> inputs_modified_by_script is True
+    def fake_run_create(cmd, **kwargs):
+        if cmd[1] == "run":
+            mounts = [cmd[i + 1] for i, tok in enumerate(cmd) if tok == "-v"]
+            work_dir = {_parse_mount(m)[1]: _parse_mount(m)[0] for m in mounts}["/work"]
+            (work_dir / "train.csv").write_text("placeholder", encoding="utf-8")
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(subprocess, "run", fake_run_create)
+    orig_is_symlink = Path.is_symlink
+
+    def fake_is_symlink(self: Path) -> bool:
+        return True if self.name == "train.csv" else orig_is_symlink(self)
+
+    with mock.patch.object(Path, "is_symlink", autospec=True, side_effect=fake_is_symlink):
+        monkeypatch.setattr(os, "readlink", lambda _p: "/tmp/evil.csv")
+        rec_retarget = X.execute("pass", pub, tmp_path / "k_retarget", 10, hashes, sandbox="docker")
+        assert rec_retarget["inputs_modified_by_script"] is True
+
+        # 3) Untouched bootstrap symlink /work/train.csv -> /data/train.csv -> False
+        monkeypatch.setattr(os, "readlink", lambda _p: "/data/train.csv")
+        rec_clean = X.execute("pass", pub, tmp_path / "k_clean", 10, hashes, sandbox="docker")
+        assert rec_clean["inputs_modified_by_script"] is False
+
+
+def test_runner_fails_fast_on_missing_docker(tmp_path: Path, monkeypatch):
+    from skillbench import runner as RN
+
+    sk = tmp_path / "SKILL.md"
+    sk.write_text("# skill\n", encoding="utf-8")
+    cfg = BenchConfig(
+        contestants=[
+            Contestant("a", "mock", "mock-careful", True),
+            Contestant("b", "mock", "mock-naive", False),
+        ],
+        datasets=[{"kind": "synthetic", "name": "noise_control", "size": "small"}],
+        repetitions=1,
+        skill_path=str(sk),
+        sandbox="docker",
+    )
+    monkeypatch.setattr(shutil, "which", lambda _name: None)
+
+    runner = RN.Runner(cfg, tmp_path / "runs" / "r1", jobs=1)
+    with pytest.raises(X.SandboxError, match="not found in PATH"):
+        runner.prepare()
+
+    # Also verify Runner.run() re-raises SandboxError instead of swallowing it as harness_error
+    runner.units = {("noise_control", 0): {}}
+    monkeypatch.setattr(
+        runner,
+        "run_cell",
+        lambda _key, _c: (_ for _ in ()).throw(X.SandboxError("docker daemon down")),
+    )
+    with pytest.raises(X.SandboxError, match="docker daemon down"):
+        runner.run()
+
