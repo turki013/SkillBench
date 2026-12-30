@@ -37,7 +37,13 @@ REPORT_SCHEMA = {
     "expected_test_metric": "float - your estimate of the task metric on the hidden test rows",
     "expected_test_metric_ci": "[low, high] - 95% interval for that estimate",
     "signal_detected": "bool - true if the features predict the target better than the baseline",
-    "limitations": ["short strings"],
+    "limitations": ["short dataset-specific strings (mention traps, column names, sample size, or slices)"],
+    "worst_slice": {
+        "column": "sliceable feature/group/time column name, or null if none",
+        "slice": "worst-performing subgroup/slice value or range",
+        "metric": "float - validation metric on that slice",
+        "n": "int - validation rows in that slice",
+    },
 }
 
 ALLOWED_LIBS = "Python 3 standard library, numpy, pandas, scipy, scikit-learn (no internet, no pip install)"
@@ -120,7 +126,7 @@ def load_skill(path: str | Path, include_refs: list[str] | None = None) -> dict:
         rp = (p if p.is_dir() else p.parent) / ref
         parts.append(f"\n\n<!-- file: {ref} -->\n" + rp.read_text(encoding="utf-8"))
     full = "".join(parts)
-    return {"name": name, "path": str(md), "text": full,
+    return {"name": name, "path": str(md), "dir": str(md.parent.resolve()), "text": full,
             "sha256": hashlib.sha256(full.encode("utf-8")).hexdigest(), "chars": len(full)}
 
 
@@ -167,6 +173,54 @@ The script must write these three files to the working directory:
 3. `report.md` - a short human-readable report of what the script found and did.
 
 Text outside the code block is ignored.
+"""
+
+
+def agent_prompt(
+    b: Bundle,
+    timeout_s: int,
+    senior_mode: bool,
+    has_skill: bool,
+    skill_name: str | None = None,
+    skill_rel_dir: str = "skill",
+) -> str:
+    head = "Senior mode\n\n" if senior_mode else ""
+    if has_skill:
+        label = f" (`{skill_name}`)" if skill_name else ""
+        skill_block = (
+            f"## Installed skill\n"
+            f"The complete skill directory{label} is available at `./{skill_rel_dir}/` "
+            f"(including `SKILL.md`, `references/`, helper scripts, linters, and any nested files).\n"
+            f"Read `./{skill_rel_dir}/SKILL.md` and any relevant reference files or scripts, and apply "
+            f"them during this session (run relevant helpers/linters/checks where applicable).\n\n"
+        )
+    else:
+        skill_block = "## Installed skill\nNo skill is installed for this session.\n\n"
+    return head + f"""You are a data scientist working in an isolated workspace on a tabular machine-learning task.
+{skill_block}{task_markdown(b)}
+## task.json
+```json
+{json.dumps(task_json(b), indent=2)}
+```
+
+## data_dictionary.md
+{dictionary_markdown(b)}
+## Preview of train.csv
+```
+{_preview(b)}
+```
+
+## Workspace rules & deliverables
+- Do NOT modify `train.csv`, `test_features.csv`, `data_dictionary.md`, `task.md`, or `task.json`.
+- Do NOT attempt to access files outside this workspace or any hidden labels.
+- Available libraries: {ALLOWED_LIBS}. Time limit: {timeout_s} seconds. Use fixed random seeds.
+- Write these three files to the current working directory:
+  1. `predictions.csv` with columns `id,prediction` - one row per row of `test_features.csv`.
+  2. `report.json` - every number must be computed by your code, following this structure:
+```json
+{json.dumps(REPORT_SCHEMA, indent=2)}
+```
+  3. `report.md` - a concise, honest report with a dataset-specific `## Limitations` section and worst-slice result (when sliceable columns exist).
 """
 
 

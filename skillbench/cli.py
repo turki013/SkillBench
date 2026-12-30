@@ -66,6 +66,8 @@ def cmd_run(args: argparse.Namespace) -> int:
     cfg = BenchConfig.load(args.config)
     if args.readme:
         cfg.readme_path = args.readme
+    if getattr(args, "mode", None):
+        cfg.mode = args.mode
     _run_and_report(cfg, Path.cwd(), Path(args.resume) if args.resume else None, jobs=args.jobs,
                     readme_override=args.readme)
     return 0
@@ -93,13 +95,29 @@ def cmd_resume(args: argparse.Namespace) -> int:
 
 
 def cmd_selftest(args: argparse.Namespace) -> int:
+    mode = getattr(args, "mode", "script")
     skill = P.find_default_skill()
     skill_path = str(skill) if skill else None
     if not skill_path:
-        tmp_sk = Path(tempfile.mkdtemp(prefix="skillbench_sk_")) / "SKILL.md"
-        tmp_sk.write_text("# Self-test skill\nAlways audit duplicates, leakage, groups, time order.\n",
-                          encoding="utf-8")
-        skill_path = str(tmp_sk)
+        tmp_root = Path(tempfile.mkdtemp(prefix="skillbench_sk_"))
+        (tmp_root / "SKILL.md").write_text(
+            "---\nname: selftest-skill\n---\n# Self-test skill\nAlways audit duplicates, leakage, groups, time order.\n",
+            encoding="utf-8",
+        )
+        if mode == "agent":
+            (tmp_root / "references").mkdir(parents=True, exist_ok=True)
+            (tmp_root / "references" / "audit_checklist.md").write_text(
+                "# Audit Checklist\nVerify duplicates, leakage, groups, temporal order, and worst slice.\n",
+                encoding="utf-8",
+            )
+            (tmp_root / "scripts").mkdir(parents=True, exist_ok=True)
+            (tmp_root / "scripts" / "check_report.py").write_text(
+                '"""Self-test helper script placeholder."""\nCHECK_NAME = "deliverable_gate"\n',
+                encoding="utf-8",
+            )
+            skill_path = str(tmp_root)
+        else:
+            skill_path = str(tmp_root / "SKILL.md")
 
     datasets = [{"kind": "synthetic", "name": k, "size": "small"} for k in D.SYNTHETIC]
     if args.with_builtin:
@@ -119,7 +137,8 @@ def cmd_selftest(args: argparse.Namespace) -> int:
         out_dir=args.runs_dir,
         readme_path=readme,
         lang=args.lang,
-        title="Skill-Bench Offline Self-Test (mock-careful vs mock-naive)",
+        mode=mode,
+        title=f"Skill-Bench Offline Self-Test ({mode} mode: mock-careful vs mock-naive)",
     )
     _, artifacts = _run_and_report(cfg, out_base, None, jobs=args.jobs, readme_override=readme)
     s = artifacts["summary"]
@@ -180,6 +199,7 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--config", required=True, help="Path to config JSON")
     r.add_argument("--resume", help="Existing run directory to resume")
     r.add_argument("--readme", help="Override README path")
+    r.add_argument("--mode", choices=["script", "agent"], default=None, help="Execution mode override")
     r.add_argument("--jobs", type=int, default=1, help="Parallel worker threads")
 
     rs = sub.add_parser("resume", help="Resume the latest (or specified) interrupted/errored run")
@@ -195,6 +215,7 @@ def build_parser() -> argparse.ArgumentParser:
     st.add_argument("--runs-dir", default="runs", help="Subdirectory for run artifacts")
     st.add_argument("--readme", default=None, help="README path (defaults to <out>/SELFTEST_README.md)")
     st.add_argument("--with-builtin", action="store_true", help="Include sklearn builtin datasets")
+    st.add_argument("--mode", choices=["script", "agent"], default="script", help="Execution mode")
     st.add_argument("--lang", choices=["en", "ar"], default="en")
     st.add_argument("--jobs", type=int, default=2)
 

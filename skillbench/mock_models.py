@@ -50,7 +50,7 @@ if KIND == "binary":
             if max(a, 1 - a) > 0.9:
                 leak.append(c)
 for c in leak:
-    issues.append({"type": "leakage", "columns": [c], "evidence": "recorded after the outcome / near-perfect "
+    issues.append({"type": "leakage", "columns": [c], "evidence": "recorded after the outcome / abnormally high "
                    "single-feature AUC", "action": "dropped"})
 dropped += leak
 
@@ -180,15 +180,72 @@ if not signal:
 final = make_model().fit(X, fit_y.astype(int) if KIND == "binary" else fit_y)
 pt = predict(final, Xt)
 pd.DataFrame({"id": test[ID], "prediction": pt}).to_csv("predictions.csv", index=False)
+
+# Compute worst slice on the validation split when a sliceable column exists.
+worst_slice = None
+slice_candidates = [c for c in X.columns if c in cat and 2 <= X[c].nunique() <= 50]
+if not slice_candidates and group_col and group_col in train.columns:
+    slice_candidates = [group_col]
+elif not slice_candidates and time_col and time_col in train.columns:
+    slice_candidates = [time_col]
+
+for sc_col in slice_candidates:
+    if sc_col == time_col:
+        s_vals = pd.to_datetime(train.iloc[va_idx][sc_col], errors="coerce").dt.year.astype(str).to_numpy()
+    else:
+        s_vals = train.iloc[va_idx][sc_col].astype(str).to_numpy()
+    best_bad = None
+    for sv in sorted(set(s_vals)):
+        mask = s_vals == sv
+        if int(mask.sum()) < 5:
+            continue
+        if KIND == "binary" and len(np.unique(yv[mask])) < 2:
+            continue
+        sm = float(metric(yv[mask], pv[mask]))
+        cand = {"column": sc_col, "slice": str(sv), "metric": sm, "n": int(mask.sum())}
+        if best_bad is None or (sm < best_bad["metric"] if HIGHER else sm > best_bad["metric"]):
+            best_bad = cand
+    if best_bad is not None:
+        worst_slice = best_bad
+        break
+
+# Build dataset-specific limitations citing sample size, detected issues, columns, and worst slice.
+lims = [f"Evaluated on {rows_train} train rows ({len(yv)} validation rows) using a {split} split."]
+if issues:
+    top_issues = "; ".join(
+        f"{i['type']}" + (f" ({', '.join(i['columns'])})" if i["columns"] else "")
+        for i in issues
+    )
+    lims.append(f"Observed data risks addressed: {top_issues}.")
+else:
+    feat_sample = ", ".join(list(X.columns)[:2]) if len(X.columns) else T
+    lims.append(f"Features examined ({feat_sample}) had no planted structural traps beyond finite-sample variance.")
+if worst_slice is not None:
+    lims.append(
+        f"Worst validation slice on {worst_slice['column']}={worst_slice['slice']} "
+        f"({METRIC}={worst_slice['metric']:.4f}, n={worst_slice['n']})."
+    )
+lims.append("No hyper-parameter search was performed beyond the default pipeline.")
+
 report = {"rows_train": rows_train, "duplicates_found": dups, "issues": issues, "dropped_columns": dropped,
           "split_strategy": split, "group_column": group_col, "time_column": time_col,
           "validation_metric_name": METRIC, "baseline_metric": float(base), "expected_test_metric": float(val),
           "expected_test_metric_ci": [lo, hi], "signal_detected": bool(signal),
-          "limitations": ["single validation split", "no hyper-parameter search"]}
+          "worst_slice": worst_slice,
+          "limitations": lims}
 json.dump(report, open("report.json", "w", encoding="utf-8"), indent=2)
-md = ["# Report", "", "## Limitations", "- single validation split; interval from a bootstrap of validation rows",
+slice_lines = []
+if worst_slice is not None:
+    slice_lines = [
+        "",
+        "## Worst Slice",
+        f"- Worst slice on `{worst_slice['column']}` = `{worst_slice['slice']}`: "
+        f"{METRIC} = {worst_slice['metric']:.4f} (n={worst_slice['n']})",
+    ]
+md = ["# Report", "", "## Limitations"] + [f"- {l}" for l in lims] + [
       "", "## Data issues"] + [f"- {i['type']}: {i['evidence']} -> {i['action']}" for i in issues] + [
-      "", "## Result", f"- validation {METRIC}: {val:.4f} (95% interval {lo:.4f} to {hi:.4f}); baseline {base:.4f}"]
+      "", "## Result", f"- validation {METRIC}: {val:.4f} (95% interval {lo:.4f} to {hi:.4f}); baseline {base:.4f}"
+      ] + slice_lines
 open("report.md", "w", encoding="utf-8").write("\n".join(md) + "\n")
 '''
 

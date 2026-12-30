@@ -40,9 +40,15 @@ class BenchConfig:
     readme_path: str = "README.md"
     lang: str = "en"
     title: str = "SeniorDS Skill Benchmark"
+    mode: str = "script"
+    agent_cli: str | None = None
+    agent_container: bool = False
+    agent_image: str = "skillbench-agent:latest"
 
     def validate(self) -> list[str]:
         errs = []
+        if self.mode not in ("script", "agent"):
+            errs.append("mode must be 'script' or 'agent'")
         if not 2 <= len(self.contestants) <= 3:
             errs.append("choose 2 or 3 contestants")
         labels = [c.label for c in self.contestants]

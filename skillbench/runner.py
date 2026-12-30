@@ -10,6 +10,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime
 from pathlib import Path
 
+from . import agent_runner as AR
 from . import datasets as D
 from . import prompts as P
 from . import sandbox as X
@@ -62,8 +63,12 @@ class Runner:
         if any(c.use_skill for c in self.cfg.contestants):
             self.skill = P.load_skill(self.cfg.skill_path, self.cfg.skill_refs)
             (self.run_dir / "skill_snapshot.md").write_text(self.skill["text"], encoding="utf-8")
+            manifest = AR.snapshot_skill_manifest(self.cfg.skill_path, run_dir=self.run_dir)
+            (self.run_dir / "skill_manifest.json").write_text(
+                json.dumps(manifest, indent=2, ensure_ascii=False), encoding="utf-8"
+            )
             self.log("info", f"skill '{self.skill['name']}' loaded: {self.skill['chars']} chars, "
-                             f"sha256 {self.skill['sha256'][:12]}")
+                             f"{manifest['total_files']} file(s), sha256 {self.skill['sha256'][:12]}")
         data_root = self.run_dir / "data"
         for spec in self.cfg.datasets:
             for rep in range(self.cfg.repetitions):
@@ -101,12 +106,19 @@ class Runner:
         if done.exists():
             return json.loads(done.read_text(encoding="utf-8"))
         cdir.mkdir(parents=True, exist_ok=True)
+        if self.cfg.mode == "agent":
+            rec = AR.run_agent_cell(
+                self.cfg, b, unit, c, cdir, self.skill if c.use_skill else None, self.run_dir
+            )
+            done.write_text(json.dumps(rec, indent=2, default=float), encoding="utf-8")
+            return rec
         prov = make_provider(c.provider, c.model, c.options)
         system = P.system_prompt(self.skill if c.use_skill else None)
         messages = [{"role": "user", "content": P.user_prompt(b, self.cfg.exec_timeout_s, self.cfg.senior_mode)}]
         (cdir / "system_prompt.txt").write_text(system, encoding="utf-8")
-        rec = {"dataset": ds, "rep": rep, "label": c.label, "provider": c.provider, "model": c.model,
-               "use_skill": c.use_skill, "status": "failed", "attempts": [], "error": None, "flags": {}}
+        rec = {"mode": self.cfg.mode, "dataset": ds, "rep": rep, "label": c.label, "provider": c.provider,
+               "model": c.model, "use_skill": c.use_skill, "status": "failed", "attempts": [], "error": None,
+               "flags": {}}
         final_dir = None
         public = Path(unit["public_dir"])
         hashes = unit["public_sha256"]
