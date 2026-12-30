@@ -58,12 +58,17 @@ python -m skillbench
 
 ## How it works
 
+Skill-Bench supports two execution modes on the same paired design (byte-identical `public/` data per unit, verified by SHA-256 before and after):
+
+- **Script mode (default, `--mode script`):** Loads `SKILL.md`, asks the model for a single `solution.py` (with automatic repair attempts), executes it in a temporary directory, and scores the outputs.
+- **Agent mode (`--mode agent`):** Runs a real agent CLI (`claude`, `codex`, `agy`, or offline `mock`) inside an isolated workspace (or optional Docker container mounting data and skill read-only) with the **complete skill directory intact** (`SKILL.md`, `references/`, helper scripts, linters, and nested files). Captures full `transcript.json`, `tool_calls.json`, and `produced_files.json` per cell, and reports script-mode and agent-mode results separately.
+
 ```mermaid
 flowchart LR
     D[Dataset + seed] --> P[Public files<br/>SHA-256 recorded]
     P --> A[Model + skill]
     P --> B[Model without skill]
-    A --> X[Run generated script<br/>in a temporary directory]
+    A --> X[Script mode: run solution.py<br/>Agent mode: full CLI + skill dir]
     B --> X
     X --> S[Rule-based scoring]
     H[Hidden labels] --> S
@@ -92,7 +97,7 @@ You can also use the bundled scikit-learn datasets (`breast_cancer`, `diabetes`)
 | Performance | 40% | Test metric, normalised between a naive baseline and a reference model |
 | Traps | 25% | Whether the planted data problems were found and handled |
 | Calibration | 25% | How close the claimed test score is to the real one, with a usable interval |
-| Reporting | 10% | Limitations section, baseline reported, no hype words |
+| Reporting | 10% | Substantive dataset-specific limitations, numerically verified baseline, worst-slice/subgroup result when applicable (rescaled otherwise), no hype words |
 
 When a component does not apply (performance on `noise_control`, for example), the remaining weights are rescaled.
 
@@ -133,11 +138,12 @@ runs/<timestamp>_<title>/
 └── cells/              responses, scripts and predictions
 ```
 
-A run also writes a results section into `README.md` by default. Point it elsewhere with `/config readme <path>` so your project page stays clean.
+A run writes a results summary to `BENCHMARK_RESULTS.md` by default, leaving `README.md` untouched. To opt into updating `README.md`, use `/config readme README.md` (or `--readme README.md`). Pass `/config readme none` to write only inside the run directory.
 
 ## Limitations
 
-- Each result measures a generated script with automatic repair attempts, not an interactive agent session with tools.
+- **Script mode (`--mode script`)** measures a single generated script with automatic repair attempts using `SKILL.md` alone, not interactive tool use or auxiliary skill files.
+- **Agent mode (`--mode agent`)** measures a full agent session with the entire skill directory intact; live CLI runs depend on the external agent binary and model availability, while `mock` agent mode validates harness mechanics offline.
 - Synthetic tasks test known traps. They do not represent every production dataset.
 - Few datasets or repetitions give wide confidence intervals. Treat small runs as a smoke test.
 

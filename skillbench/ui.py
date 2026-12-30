@@ -10,7 +10,7 @@ import pandas as pd
 from . import datasets as D
 from . import prompts as P
 from . import providers as PR
-from .config import BenchConfig, Contestant
+from .config import DEFAULT_RESULTS_PATH, BenchConfig, Contestant
 
 ASCII_LOGO = r"""
 +===========================================================================+
@@ -258,7 +258,7 @@ def print_summary(summary: dict, artifacts: dict, lang: str = "en"):
     lim_lines.extend([
         f"Full report  : {artifacts['report_md']}",
         f"JSON summary : {artifacts['summary_json']}",
-        f"README       : {artifacts['readme']} ({artifacts['readme_action']})",
+        f"Results MD   : {artifacts['readme'] or 'skipped'} ({artifacts['readme_action']})",
     ])
     print(yellow(ascii_box("LIMITATIONS & OUTPUTS" if not ar else "القيود والملفات المخرجة", lim_lines)))
 
@@ -411,7 +411,7 @@ def _pick_csv_dataset(ar: bool) -> dict:
     }
 
 
-def run_wizard(default_readme: str = "README.md") -> BenchConfig:
+def run_wizard(default_readme: str = DEFAULT_RESULTS_PATH) -> BenchConfig:
     print(cyan(ASCII_LOGO))
     lang = _ask_choice("Report language", [("en", "English (recommended for Windows Terminal)"), ("ar", "Arabic Markdown report")],
                        default_idx=1)
@@ -533,7 +533,7 @@ def run_wizard(default_readme: str = "README.md") -> BenchConfig:
     reps = _ask_int("Repetitions per dataset / عدد التكرارات" if ar else "Repetitions per dataset", default_reps, 1, 50)
     seed = _ask_int("Random seed / البذرة العشوائية" if ar else "Random seed", 20261228, 0, 2**31 - 1)
     title = _ask("Benchmark title", "SeniorDS Skill Benchmark")
-    readme = _ask("README path to update", default_readme)
+    readme = _ask("Results Markdown path (use README.md to opt in)", default_readme)
 
     cfg = BenchConfig(
         contestants=contestants,

@@ -4,16 +4,19 @@ from __future__ import annotations
 import json
 import random
 import re
+import shutil
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime
 from pathlib import Path
 
+from . import agent_runner as AR
 from . import datasets as D
 from . import prompts as P
 from . import sandbox as X
 from . import scoring as S
+from . import telemetry as T
 from .config import BenchConfig, Contestant
 from .providers import ProviderError, make_provider
 
@@ -62,8 +65,12 @@ class Runner:
         if any(c.use_skill for c in self.cfg.contestants):
             self.skill = P.load_skill(self.cfg.skill_path, self.cfg.skill_refs)
             (self.run_dir / "skill_snapshot.md").write_text(self.skill["text"], encoding="utf-8")
+            manifest = AR.snapshot_skill_manifest(self.cfg.skill_path, run_dir=self.run_dir)
+            (self.run_dir / "skill_manifest.json").write_text(
+                json.dumps(manifest, indent=2, ensure_ascii=False), encoding="utf-8"
+            )
             self.log("info", f"skill '{self.skill['name']}' loaded: {self.skill['chars']} chars, "
-                             f"sha256 {self.skill['sha256'][:12]}")
+                             f"{manifest['total_files']} file(s), sha256 {self.skill['sha256'][:12]}")
         data_root = self.run_dir / "data"
         for spec in self.cfg.datasets:
             for rep in range(self.cfg.repetitions):
@@ -88,6 +95,19 @@ class Runner:
                 self.log("data", f"{b.name} rep{rep}: train {unit['n_train']} / test {unit['n_test']} rows, "
                                  f"train.csv sha256 {unit['public_sha256']['train.csv'][:12]}")
         self.log("ready", f"{len(self.units)} dataset units materialised and SHA-256 verified")
+        if self.cfg.sandbox == "docker":
+            if not shutil.which("docker"):
+                raise X.SandboxError(
+                    "Docker sandbox requested (--sandbox docker) but 'docker' executable was not found in PATH. "
+                    "Install/start Docker or explicitly pass --sandbox none."
+                )
+            self.log(
+                "info",
+                f"sandbox: docker (image={self.cfg.sandbox_image}, cpus={self.cfg.sandbox_cpus}, "
+                f"memory={self.cfg.sandbox_memory}, pids_limit={self.cfg.sandbox_pids_limit})",
+            )
+        else:
+            self.log("warn", "sandbox: none (UNSANDBOXED host execution)")
 
     # ------------------------------------------------------------------ cells
     def cell_dir(self, ds: str, rep: int, label: str) -> Path:
@@ -100,13 +120,23 @@ class Runner:
         done = cdir / "cell.json"
         if done.exists():
             return json.loads(done.read_text(encoding="utf-8"))
+        t_cell_start = time.perf_counter()
         cdir.mkdir(parents=True, exist_ok=True)
+        if self.cfg.mode == "agent":
+            rec = AR.run_agent_cell(
+                self.cfg, b, unit, c, cdir, self.skill if c.use_skill else None, self.run_dir
+            )
+            rec["wall_time_s"] = round(time.perf_counter() - t_cell_start, 4)
+            rec["telemetry"] = T.extract_cell_telemetry(rec, options=c.options)
+            done.write_text(json.dumps(rec, indent=2, default=float), encoding="utf-8")
+            return rec
         prov = make_provider(c.provider, c.model, c.options)
         system = P.system_prompt(self.skill if c.use_skill else None)
         messages = [{"role": "user", "content": P.user_prompt(b, self.cfg.exec_timeout_s, self.cfg.senior_mode)}]
         (cdir / "system_prompt.txt").write_text(system, encoding="utf-8")
-        rec = {"dataset": ds, "rep": rep, "label": c.label, "provider": c.provider, "model": c.model,
-               "use_skill": c.use_skill, "status": "failed", "attempts": [], "error": None, "flags": {}}
+        rec = {"mode": self.cfg.mode, "dataset": ds, "rep": rep, "label": c.label, "provider": c.provider,
+               "model": c.model, "use_skill": c.use_skill, "status": "failed", "attempts": [], "error": None,
+               "flags": {}}
         final_dir = None
         public = Path(unit["public_dir"])
         hashes = unit["public_sha256"]
@@ -139,7 +169,18 @@ class Runner:
                 rec["attempts"].append(att)
                 break
             adir = cdir / f"attempt{k}"
-            ex = X.execute(code, public, adir, self.cfg.exec_timeout_s, hashes)
+            ex = X.execute(
+                code,
+                public,
+                adir,
+                self.cfg.exec_timeout_s,
+                hashes,
+                sandbox=self.cfg.sandbox,
+                sandbox_image=self.cfg.sandbox_image,
+                sandbox_memory=self.cfg.sandbox_memory,
+                sandbox_cpus=self.cfg.sandbox_cpus,
+                sandbox_pids_limit=self.cfg.sandbox_pids_limit,
+            )
             att["exec"] = {k2: v for k2, v in ex.items() if k2 not in ("stderr_tail", "stdout_tail")}
             final_dir = adir
             _, perr = S.load_predictions(adir / "predictions.csv", b.test_y[b.id_col], b.metric)
@@ -167,6 +208,8 @@ class Runner:
             rec["final_dir"] = None
             rec["score"] = None
         rec["n_attempts"] = len(rec["attempts"])
+        rec["wall_time_s"] = round(time.perf_counter() - t_cell_start, 4)
+        rec["telemetry"] = T.extract_cell_telemetry(rec, options=c.options)
         rec["finished_at"] = datetime.now().isoformat(timespec="seconds")
         done.write_text(json.dumps(rec, indent=2, default=float), encoding="utf-8")
         return rec
@@ -187,6 +230,8 @@ class Runner:
             self.log("start", f"{key[0]} rep{key[1]} | {c.display}")
             try:
                 rec = self.run_cell(key, c)
+            except X.SandboxError:
+                raise
             except Exception as e:  # noqa: BLE001 - keep the run alive, record the harness error
                 rec = {"dataset": key[0], "rep": key[1], "label": c.label, "status": "harness_error",
                        "error": f"{type(e).__name__}: {e}", "score": None, "attempts": []}

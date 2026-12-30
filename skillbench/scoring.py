@@ -25,6 +25,37 @@ CALIB_TOL_REL = 0.25  # for RMSE metrics: relative gap of 25% -> 0 points
 CI_MAX_WIDTH_ABS = 0.30
 CI_MAX_WIDTH_REL = 1.00
 
+BASELINE_TOL_ROC_AUC = 0.05
+BASELINE_TOL_AP_ABS = 0.05
+BASELINE_TOL_AP_REL = 0.35
+BASELINE_TOL_RMSE_REL = 0.25
+
+_LIM_HEADER_RE = re.compile(r"(?im)^\s*(#+)\s*.*(limitation|caveat|risk|قيود|حدود|محدودي)")
+_ANY_HEADER_RE = re.compile(r"(?m)^\s*(#+)\s+")
+_NUM_RE = re.compile(r"[-+]?\d+(?:\.\d+)?%?")
+
+_TRAP_KEYWORDS: dict[str, tuple[str, ...]] = {
+    "duplicates": ("duplicate", "duplicated", "dedup", "تكرار", "مكرر"),
+    "leakage": ("leakage", "leak", "post-outcome", "after the outcome", "after cancellation", "تسرب"),
+    "group_structure": ("group", "grouped", "patient", "unseen group", "repeated", "مجموعات", "مريض"),
+    "temporal_order": ("temporal", "time", "future", "period", "chronolog", "drift", "زمن", "مستقبل"),
+    "class_imbalance": ("imbalance", "imbalanced", "rare", "positive rate", "skewed class", "انحياز", "نادر"),
+    "missing_values": ("missing", "nan", "null", "imput", "vendor call failed", "مفقود"),
+    "outliers": ("outlier", "typo", "extreme", "data-entry", "shocks", "شاذ"),
+    "no_signal": ("no signal", "noise", "independent", "chance", "uninformative", "pure noise", "لا إشارة", "ضوضاء"),
+}
+
+_BOILERPLATE_PHRASES = (
+    "single validation split",
+    "interval from a bootstrap of validation rows",
+    "no hyper-parameter search",
+    "no hyperparameter search",
+    "more data would help",
+    "could be improved with more data",
+    "further tuning may help",
+    "limited compute",
+)
+
 
 # --------------------------------------------------------------------------- metrics
 def metric_value(metric: str, y_true, pred) -> float:
@@ -252,17 +283,352 @@ def calibration(rep: dict, metric: str, actual) -> dict:
     return out
 
 
-def reporting(md_path: Path, rep: dict) -> dict:
+# --------------------------------------------------------------------------- reporting
+def sliceable_columns(b: Bundle) -> list[str]:
+    """Return columns suitable for subgroup / worst-slice evaluation.
+
+    Includes categorical/non-numeric feature columns (cardinality 2..50), plus declared
+    `group_column` and `time_column` when present. Excludes id, target, and leakage columns.
+    """
+    excluded = {b.id_col, b.target} | set(b.truth.get("leakage_columns") or [])
+    cols: list[str] = []
+    for c in b.train.columns:
+        if c in excluded:
+            continue
+        if not pd.api.types.is_numeric_dtype(b.train[c]):
+            if c == b.truth.get("time_column") or c == b.truth.get("group_column"):
+                continue
+            nunq = int(b.train[c].dropna().nunique())
+            if 2 <= nunq <= 50:
+                cols.append(c)
+    for special in (b.truth.get("group_column"), b.truth.get("time_column")):
+        if special and special in b.train.columns and special not in excluded and special not in cols:
+            cols.append(special)
+    return cols
+
+
+def _extract_limitations_body(text: str) -> tuple[bool, str]:
+    """Return `(has_header, body_text)` for the Limitations/Caveats/Risks section of `report.md`."""
+    m = _LIM_HEADER_RE.search(text)
+    if not m:
+        return False, ""
+    level = len(m.group(1))
+    start = m.end()
+    end = len(text)
+    for hm in _ANY_HEADER_RE.finditer(text, start):
+        if len(hm.group(1)) <= level:
+            end = hm.start()
+            break
+    return True, text[start:end].strip()
+
+
+def _text_mentions_token(low_text: str, token: str) -> bool:
+    t = token.strip().lower()
+    if not t:
+        return False
+    return bool(re.search(r"(?<![a-z0-9_])" + re.escape(t) + r"(?![a-z0-9_])", low_text))
+
+
+def _check_limitations_substance(md_body: str, rep: dict, b: Bundle | None) -> tuple[bool, list[str]]:
+    """Verify limitations mention dataset-specific issues rather than only generic boilerplate."""
+    rep_lims_raw = rep.get("limitations")
+    if isinstance(rep_lims_raw, list):
+        rep_lims = " ".join(str(x) for x in rep_lims_raw if x is not None)
+    elif isinstance(rep_lims_raw, str):
+        rep_lims = rep_lims_raw
+    else:
+        rep_lims = ""
+    combined = (md_body + "\n" + rep_lims).strip()
+    if not combined:
+        return False, []
+    low = combined.lower()
+    evidence: list[str] = []
+
+    if b is None:
+        cleaned = low
+        for bp in _BOILERPLATE_PHRASES:
+            cleaned = cleaned.replace(bp, " ")
+        cleaned = re.sub(r"[\s,;.\-:()\[\]/•*]+", " ", cleaned).strip()
+        if len(cleaned) >= 15 and re.search(r"[a-z0-9\u0600-\u06ff]{4,}", cleaned):
+            evidence.append("non_boilerplate_text")
+        return bool(evidence), evidence
+
+    # 1. Planted / relevant trap keywords for issues actually present in the dataset.
+    for issue in b.truth.get("issues") or []:
+        for kw in _TRAP_KEYWORDS.get(str(issue).lower(), ()):
+            if kw in low:
+                evidence.append(f"trap:{issue}")
+                break
+
+    # 2. Actual dataset column name (excluding id / id_col).
+    for col in b.train.columns:
+        if col == b.id_col or col.lower() == "id":
+            continue
+        if _text_mentions_token(low, col):
+            evidence.append(f"column:{col}")
+            break
+
+    # 3. Concrete sample size (train rows, deduped train rows, test rows, or total rows).
+    n_train = int(len(b.train))
+    n_dedup = int(len(b.train.drop(columns=[b.id_col], errors="ignore").drop_duplicates()))
+    n_test = int(len(b.test_X))
+    n_total = n_train + n_test
+    size_targets = {n_train, n_dedup, n_test, n_total}
+    for n in sorted(size_targets):
+        if n <= 0:
+            continue
+        for v in (str(n), f"{n:,}"):
+            if re.search(r"(?<![0-9.])" + re.escape(v) + r"(?![0-9.])", combined):
+                evidence.append(f"sample_size:{n}")
+                break
+        if any(e.startswith("sample_size:") for e in evidence):
+            break
+
+    # 4. Specific slice/subgroup detail (category value from sliceable column, or slice/subgroup + number).
+    s_cols = sliceable_columns(b)
+    for col in s_cols:
+        if col in (b.truth.get("group_column"), b.truth.get("time_column")):
+            continue
+        vals = [str(v) for v in b.train[col].dropna().unique()[:50]]
+        for v in vals:
+            if len(v) >= 4 and _text_mentions_token(low, v):
+                evidence.append(f"slice_value:{col}={v}")
+                break
+        if any(e.startswith("slice_value:") for e in evidence):
+            break
+    if not evidence and re.search(r"\b(worst[- ]slice|subgroup|slice)\b", low) and _NUM_RE.search(low):
+        evidence.append("slice_metric")
+
+    return bool(evidence), evidence
+
+
+def _expected_baselines(b: Bundle | None, anchors: dict | None) -> list[float]:
+    expected: list[float] = []
+    if anchors and _num(anchors.get("baseline")) is not None:
+        expected.append(float(anchors["baseline"]))
+    if b is not None:
+        tr = b.train.drop(columns=[b.id_col], errors="ignore").drop_duplicates()
+        y_tr = tr[b.target].to_numpy(dtype=float)
+        if len(y_tr) > 0:
+            if b.task_type == "binary":
+                expected.append(metric_value(b.metric, y_tr, np.full(len(y_tr), y_tr.mean())))
+            elif b.metric == "rmse_log":
+                ly = np.log(np.clip(y_tr, 1e-9, None))
+                med = np.median(ly)
+                mad = np.median(np.abs(ly - med)) * 1.4826 + 1e-9
+                clean_y = y_tr[np.abs(ly - med) / mad <= 4]
+                if len(clean_y) > 0:
+                    pred = np.full(len(clean_y), float(np.exp(np.median(np.log(clean_y)))))
+                    expected.append(metric_value(b.metric, clean_y, pred))
+            else:
+                expected.append(metric_value(b.metric, y_tr, np.full(len(y_tr), float(np.mean(y_tr)))))
+    return expected
+
+
+def _baseline_within_tolerance(metric: str, claimed: float, expected: float) -> tuple[bool, float]:
+    if metric == "roc_auc":
+        err = abs(claimed - expected)
+        return err <= BASELINE_TOL_ROC_AUC, err
+    if metric == "average_precision":
+        err = abs(claimed - expected)
+        return err <= max(BASELINE_TOL_AP_ABS, BASELINE_TOL_AP_REL * abs(expected)), err
+    err = abs(claimed - expected) / max(abs(expected), 1e-12)
+    return err <= BASELINE_TOL_RMSE_REL, err
+
+
+def _metric_in_bounds(metric: str, val: float) -> bool:
+    if not math.isfinite(val):
+        return False
+    if metric in ("roc_auc", "average_precision"):
+        return 0.0 <= val <= 1.0
+    if metric in ("rmse", "rmse_log"):
+        return val >= 0.0
+    return True
+
+
+def _entry_column_valid(obj: dict, valid_cols: set[str]) -> bool:
+    """When `column` or `feature` is present, verify it matches a real column of `b.train`."""
+    specified = False
+    for key in ("column", "feature"):
+        if key not in obj or obj.get(key) is None:
+            continue
+        raw = str(obj.get(key)).strip()
+        if not raw:
+            continue
+        specified = True
+        if raw in valid_cols:
+            return True
+    return not specified
+
+
+def _entry_has_metric(obj: dict, metric: str | None = None) -> bool:
+    for key in ("metric", "score", "metric_value", "val_metric", "value"):
+        if key in obj and obj.get(key) is not None:
+            v = _num(obj.get(key))
+            if v is not None:
+                return _metric_in_bounds(metric, v) if metric else True
+            # Non-numeric `value` may legitimately hold the slice label; continue checking metric keys.
+            if key != "value":
+                return False
+    for k, v in obj.items():
+        if str(k).lower() in ("n", "count", "rows", "n_rows", "support", "index", "id"):
+            continue
+        nv = _num(v)
+        if nv is not None:
+            return _metric_in_bounds(metric, nv) if metric else True
+    return False
+
+
+def _entry_has_identifier(obj: dict) -> bool:
+    for key in ("column", "feature", "slice", "group", "subgroup", "name", "label", "value", "bucket"):
+        val = obj.get(key)
+        if isinstance(val, str) and val.strip():
+            return True
+    return False
+
+
+def _check_worst_slice(text: str, rep: dict, b: Bundle, slice_cols: list[str]) -> tuple[bool, list[str]]:
+    evidence: list[str] = []
+    valid_cols = set(b.train.columns)
+    ws = rep.get("worst_slice")
+    if (
+        isinstance(ws, dict)
+        and _entry_has_identifier(ws)
+        and _entry_column_valid(ws, valid_cols)
+        and _entry_has_metric(ws, b.metric)
+    ):
+        evidence.append("json:worst_slice")
+        return True, evidence
+
+    for field in ("subgroup_metrics", "slice_metrics"):
+        sm = rep.get(field)
+        if isinstance(sm, dict) and sm:
+            for k, v in sm.items():
+                nv = _num(v)
+                if nv is not None and str(k).strip() and _metric_in_bounds(b.metric, nv):
+                    evidence.append(f"json:{field}")
+                    return True, evidence
+                if (
+                    isinstance(v, dict)
+                    and _entry_column_valid(v, valid_cols)
+                    and _entry_has_metric(v, b.metric)
+                ):
+                    evidence.append(f"json:{field}")
+                    return True, evidence
+        elif isinstance(sm, list) and sm:
+            for item in sm:
+                if (
+                    isinstance(item, dict)
+                    and _entry_has_identifier(item)
+                    and _entry_column_valid(item, valid_cols)
+                    and _entry_has_metric(item, b.metric)
+                ):
+                    evidence.append(f"json:{field}")
+                    return True, evidence
+
+    low = text.lower()
+    slice_col_lows = [c.lower() for c in slice_cols]
+    for line in low.splitlines():
+        if not re.search(r"(worst[- ]slice|worst[- ]subgroup|subgroup|slice|per[- ]group|شريحة|أسوأ شريحة)", line):
+            continue
+        nums = [_num(m.group(0).rstrip("%")) for m in _NUM_RE.finditer(line)]
+        if not any(nv is not None and _metric_in_bounds(b.metric, nv) for nv in nums):
+            continue
+        if any(_text_mentions_token(line, c) for c in slice_col_lows):
+            evidence.append("md:slice_line")
+            return True, evidence
+        for col in slice_cols:
+            if col in (b.truth.get("group_column"), b.truth.get("time_column")):
+                continue
+            vals = [str(v).lower() for v in b.train[col].dropna().unique()[:50] if len(str(v)) >= 3]
+            if any(_text_mentions_token(line, v) for v in vals):
+                evidence.append(f"md:slice_value:{col}")
+                return True, evidence
+    return False, evidence
+
+
+def reporting(md_path: Path, rep: dict, b: Bundle | None = None, anchors: dict | None = None) -> dict:
+    """Evaluate report substance: dataset-specific limitations, verified baseline, worst slice, and no hype.
+
+    Backward compatible when `b` and `anchors` are omitted.
+    """
     text = md_path.read_text(encoding="utf-8", errors="replace") if md_path.exists() else ""
-    has_lim = bool(re.search(r"(?im)^\s*#+.*(limitation|caveat|risk|قيود|حدود|محدودي)", text))
+    has_lim, lim_body = _extract_limitations_body(text)
+    lim_substantive, lim_evidence = _check_limitations_substance(lim_body, rep, b)
+    rep_lims = rep.get("limitations")
+    has_rep_lims = (isinstance(rep_lims, list) and any(str(x).strip() for x in rep_lims)) or (
+        isinstance(rep_lims, str) and bool(rep_lims.strip())
+    )
+
+    if has_lim and lim_substantive:
+        lim_score = 1.0
+    elif has_rep_lims and lim_substantive:
+        lim_score = 0.5
+    elif has_lim:
+        lim_score = 0.3  # boilerplate-only header gets strictly below full marks
+    elif has_rep_lims:
+        lim_score = 0.15
+    else:
+        lim_score = 0.0
+
     low = text.lower()
     hype = sorted({w for w in HYPE_WORDS if re.search(r"(?<![a-z-])" + re.escape(w) + r"(?![a-z-])", low)})
-    has_base = _num(rep.get("baseline_metric")) is not None
+    hype_score = max(0.0, 1 - 0.34 * len(hype))
+
+    claimed_base = _num(rep.get("baseline_metric"))
+    has_base = claimed_base is not None
+    expected_list = _expected_baselines(b, anchors)
+    expected_base = expected_list[0] if expected_list else None
+    base_verified: bool | None = None
+    base_err: float | None = None
+    if not has_base:
+        base_score = 0.0
+    elif b is not None and expected_list:
+        results = [_baseline_within_tolerance(b.metric, claimed_base, exp) for exp in expected_list]
+        base_verified = any(ok for ok, _ in results)
+        base_err = min(err for _, err in results)
+        base_score = 1.0 if base_verified else 0.0
+    elif anchors is not None and _num(anchors.get("baseline")) is not None:
+        exp = float(anchors["baseline"])
+        metric = b.metric if b is not None else "roc_auc"
+        base_verified, base_err = _baseline_within_tolerance(metric, claimed_base, exp)
+        base_score = 1.0 if base_verified else 0.0
+    else:
+        base_score = 1.0
+
+    slice_cols = sliceable_columns(b) if b is not None else []
+    slice_applicable = bool(slice_cols) if b is not None else False
+    if slice_applicable and b is not None:
+        slice_reported, slice_evidence = _check_worst_slice(text, rep, b, slice_cols)
+        slice_score: float | None = 1.0 if slice_reported else 0.0
+    else:
+        slice_reported, slice_evidence = None, []
+        slice_score = None
+
     score = 0.0
     if text:
-        score = 0.4 * has_lim + 0.3 * max(0.0, 1 - 0.34 * len(hype)) + 0.3 * has_base
-    return {"report_md_present": bool(text), "limitations_section": has_lim, "hype_words": hype,
-            "baseline_reported": has_base, "score": score}
+        if slice_score is not None:
+            score = 0.30 * lim_score + 0.25 * base_score + 0.25 * slice_score + 0.20 * hype_score
+        else:
+            wsum = 0.30 + 0.25 + 0.20
+            score = (0.30 * lim_score + 0.25 * base_score + 0.20 * hype_score) / wsum
+
+    return {
+        "report_md_present": bool(text),
+        "limitations_section": has_lim,
+        "limitations_substantive": lim_substantive,
+        "limitations_evidence": lim_evidence,
+        "hype_words": hype,
+        "baseline_reported": has_base,
+        "baseline_expected": expected_base,
+        "baseline_verified": base_verified,
+        "baseline_error": base_err,
+        "slice_applicable": slice_applicable,
+        "slice_columns": slice_cols,
+        "worst_slice_reported": slice_reported,
+        "worst_slice_evidence": slice_evidence,
+        "score": float(score),
+    }
 
 
 def combine(components: dict, weights: dict) -> tuple[float, dict]:
@@ -287,7 +653,7 @@ def score_outputs(b: Bundle, out_dir: Path, anchors: dict, weights: dict | None 
     checks = trap_checks(rep, b.truth)
     traps = float(np.mean(list(checks.values()))) if checks else None
     cal = calibration(rep, b.metric, value)
-    rpt = reporting(out_dir / "report.md", rep)
+    rpt = reporting(out_dir / "report.md", rep, b=b, anchors=anchors)
     comps = {"performance": perf, "traps": traps, "calibration": cal["score"], "reporting": rpt["score"]}
     total, used = combine(comps, weights)
     unknown_types = sorted(_issues(rep)[0] - set(ISSUE_VOCAB))

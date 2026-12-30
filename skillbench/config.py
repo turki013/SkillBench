@@ -7,6 +7,18 @@ from pathlib import Path
 
 from .scoring import DEFAULT_WEIGHTS
 
+DEFAULT_RESULTS_PATH = "BENCHMARK_RESULTS.md"
+_DISABLED_README_VALUES = {"", "none", "off", "null", "false"}
+
+
+def normalize_readme_path(raw: str | Path | None) -> str | None:
+    if raw is None:
+        return None
+    val = str(raw).strip()
+    if val.lower() in _DISABLED_README_VALUES:
+        return None
+    return val
+
 
 @dataclass
 class Contestant:
@@ -37,12 +49,26 @@ class BenchConfig:
     weights: dict = field(default_factory=lambda: dict(DEFAULT_WEIGHTS))
     n_boot: int = 5000
     out_dir: str = "runs"
-    readme_path: str = "README.md"
+    readme_path: str | None = DEFAULT_RESULTS_PATH
     lang: str = "en"
     title: str = "SeniorDS Skill Benchmark"
+    sandbox: str = "none"
+    sandbox_image: str = "skillbench-sandbox:latest"
+    sandbox_memory: str = "2g"
+    sandbox_cpus: str = "2"
+    sandbox_pids_limit: int = 128
+    mode: str = "script"
+    agent_cli: str | None = None
+    agent_container: bool = False
+    agent_image: str = "skillbench-agent:latest"
+
+    def __post_init__(self) -> None:
+        self.readme_path = normalize_readme_path(self.readme_path)
 
     def validate(self) -> list[str]:
         errs = []
+        if self.mode not in ("script", "agent"):
+            errs.append("mode must be 'script' or 'agent'")
         if not 2 <= len(self.contestants) <= 3:
             errs.append("choose 2 or 3 contestants")
         labels = [c.label for c in self.contestants]
@@ -60,6 +86,10 @@ class BenchConfig:
             errs.append("repetitions must be >= 1")
         if abs(sum(self.weights.values()) - 1.0) > 1e-6:
             errs.append("weights must sum to 1")
+        if self.sandbox not in ("none", "docker"):
+            errs.append("sandbox must be 'none' or 'docker'")
+        if self.sandbox_pids_limit < 1:
+            errs.append("sandbox_pids_limit must be >= 1")
         return errs
 
     def to_dict(self) -> dict:
