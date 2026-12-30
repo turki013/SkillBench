@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import random
 import re
+import shutil
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -88,6 +89,19 @@ class Runner:
                 self.log("data", f"{b.name} rep{rep}: train {unit['n_train']} / test {unit['n_test']} rows, "
                                  f"train.csv sha256 {unit['public_sha256']['train.csv'][:12]}")
         self.log("ready", f"{len(self.units)} dataset units materialised and SHA-256 verified")
+        if self.cfg.sandbox == "docker":
+            if not shutil.which("docker"):
+                raise X.SandboxError(
+                    "Docker sandbox requested (--sandbox docker) but 'docker' executable was not found in PATH. "
+                    "Install/start Docker or explicitly pass --sandbox none."
+                )
+            self.log(
+                "info",
+                f"sandbox: docker (image={self.cfg.sandbox_image}, cpus={self.cfg.sandbox_cpus}, "
+                f"memory={self.cfg.sandbox_memory}, pids_limit={self.cfg.sandbox_pids_limit})",
+            )
+        else:
+            self.log("warn", "sandbox: none (UNSANDBOXED host execution)")
 
     # ------------------------------------------------------------------ cells
     def cell_dir(self, ds: str, rep: int, label: str) -> Path:
@@ -139,7 +153,18 @@ class Runner:
                 rec["attempts"].append(att)
                 break
             adir = cdir / f"attempt{k}"
-            ex = X.execute(code, public, adir, self.cfg.exec_timeout_s, hashes)
+            ex = X.execute(
+                code,
+                public,
+                adir,
+                self.cfg.exec_timeout_s,
+                hashes,
+                sandbox=self.cfg.sandbox,
+                sandbox_image=self.cfg.sandbox_image,
+                sandbox_memory=self.cfg.sandbox_memory,
+                sandbox_cpus=self.cfg.sandbox_cpus,
+                sandbox_pids_limit=self.cfg.sandbox_pids_limit,
+            )
             att["exec"] = {k2: v for k2, v in ex.items() if k2 not in ("stderr_tail", "stdout_tail")}
             final_dir = adir
             _, perr = S.load_predictions(adir / "predictions.csv", b.test_y[b.id_col], b.metric)
@@ -187,6 +212,8 @@ class Runner:
             self.log("start", f"{key[0]} rep{key[1]} | {c.display}")
             try:
                 rec = self.run_cell(key, c)
+            except X.SandboxError:
+                raise
             except Exception as e:  # noqa: BLE001 - keep the run alive, record the harness error
                 rec = {"dataset": key[0], "rep": key[1], "label": c.label, "status": "harness_error",
                        "error": f"{type(e).__name__}: {e}", "score": None, "attempts": []}

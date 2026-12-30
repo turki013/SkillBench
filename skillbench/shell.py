@@ -5,6 +5,7 @@ import json
 import os
 import shlex
 import shutil
+import sys
 import tempfile
 from pathlib import Path
 
@@ -115,6 +116,13 @@ class SlashCompleter(Completer):
                                          display_meta=item["path"])
             elif cmd == "/config" and sub == "lang":
                 for opt, meta in (("en", "English report (default)"), ("ar", "Arabic Markdown report")):
+                    if opt.startswith(sub_prefix.lower()):
+                        yield Completion(opt, start_position=-len(sub_prefix), display=opt, display_meta=meta)
+            elif cmd == "/config" and sub == "sandbox":
+                for opt, meta in (
+                    ("none", "Unsandboxed host execution (default)"),
+                    ("docker", "Hardened Docker container (no network, ro data)"),
+                ):
                     if opt.startswith(sub_prefix.lower()):
                         yield Completion(opt, start_position=-len(sub_prefix), display=opt, display_meta=meta)
             elif cmd == "/resume":
@@ -231,6 +239,7 @@ class BenchShell:
         self.session_restored = False
         self.cfg = cfg if cfg is not None else self._load_or_default_config(restore_session)
         self._skill_cache: dict | None = None
+        self._sandbox_warning_shown = False
         self._refresh_skill_cache()
 
     @property
@@ -808,6 +817,12 @@ class BenchShell:
         elif sub == "timeout" and rest:
             self.cfg.exec_timeout_s = max(10, int(rest[0]))
             self.console.print(f"  [bold {TH.EMERALD}]● exec_timeout_s = {self.cfg.exec_timeout_s}s[/]")
+        elif sub == "sandbox" and rest and rest[0].lower() in ("none", "docker"):
+            self.cfg.sandbox = rest[0].lower()
+            self.console.print(f"  [bold {TH.EMERALD}]● sandbox = {self.cfg.sandbox}[/]")
+        elif sub == "sandbox_image" and rest:
+            self.cfg.sandbox_image = " ".join(rest).strip()
+            self.console.print(f"  [bold {TH.EMERALD}]● sandbox_image = {self.cfg.sandbox_image}[/]")
         elif sub == "readme":
             self.cfg.readme_path = normalize_readme_path(" ".join(rest))
             if self.cfg.readme_path is None:
@@ -855,6 +870,13 @@ class BenchShell:
         if errs:
             self.console.print(f"[{TH.ROSE}]Cannot start run:[/] " + " · ".join(errs))
             return None
+        if cfg.sandbox == "none" and not self._sandbox_warning_shown:
+            TH.render_sandbox_warning(self.console)
+            if self.console.is_terminal and sys.stdin.isatty():
+                if not UI._ask_yes_no("Continue with unsandboxed host execution?", default=True):
+                    self.console.print(f"[{TH.AMBER}]Run cancelled. Switch to Docker with /config sandbox docker.[/]")
+                    return None
+            self._sandbox_warning_shown = True
         rdir = Path(resume_dir) if resume_dir else RN.Runner.new_run_dir(cfg, self.base_dir)
         self.last_run_dir = str(rdir)
         self.save_session()
@@ -942,6 +964,11 @@ class BenchShell:
             readme_path=str(self.base_dir / "SELFTEST_README.md"),
             lang=self.cfg.lang,
             title="Skill-Bench Offline Self-Test",
+            sandbox=self.cfg.sandbox,
+            sandbox_image=self.cfg.sandbox_image,
+            sandbox_memory=self.cfg.sandbox_memory,
+            sandbox_cpus=self.cfg.sandbox_cpus,
+            sandbox_pids_limit=self.cfg.sandbox_pids_limit,
         )
         self._run_cfg(demo_cfg, jobs=self.jobs, readme_override=demo_cfg.readme_path)
 

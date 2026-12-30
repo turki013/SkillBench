@@ -1,0 +1,22 @@
+FROM python:3.11-slim
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PYTHONHASHSEED=0 \
+    PYTHONIOENCODING=utf-8 \
+    MPLBACKEND=Agg
+
+RUN pip install --no-cache-dir \
+    numpy \
+    pandas \
+    scipy \
+    scikit-learn
+
+RUN useradd --create-home --shell /bin/sh --uid 1000 runner \
+    && mkdir -p /work /data /script \
+    && chown runner:runner /work
+
+USER runner
+WORKDIR /work
+
+CMD ["python"]

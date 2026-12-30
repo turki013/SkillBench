@@ -52,6 +52,11 @@ class BenchConfig:
     readme_path: str | None = DEFAULT_RESULTS_PATH
     lang: str = "en"
     title: str = "SeniorDS Skill Benchmark"
+    sandbox: str = "none"
+    sandbox_image: str = "skillbench-sandbox:latest"
+    sandbox_memory: str = "2g"
+    sandbox_cpus: str = "2"
+    sandbox_pids_limit: int = 128
 
     def __post_init__(self) -> None:
         self.readme_path = normalize_readme_path(self.readme_path)
@@ -75,6 +80,10 @@ class BenchConfig:
             errs.append("repetitions must be >= 1")
         if abs(sum(self.weights.values()) - 1.0) > 1e-6:
             errs.append("weights must sum to 1")
+        if self.sandbox not in ("none", "docker"):
+            errs.append("sandbox must be 'none' or 'docker'")
+        if self.sandbox_pids_limit < 1:
+            errs.append("sandbox_pids_limit must be >= 1")
         return errs
 
     def to_dict(self) -> dict:
