@@ -29,8 +29,8 @@ Skill-Bench measures what an agent skill (`SKILL.md`) changes in the tabular ML 
 No API key is needed for the offline self-test.
 
 ```bash
-git clone https://github.com/turki013/skill-bench.git
-cd skill-bench
+git clone https://github.com/turki013/SkillBench.git
+cd SkillBench
 python -m venv .venv
 source .venv/bin/activate          # Windows: .\.venv\Scripts\Activate.ps1
 python -m pip install -e .
