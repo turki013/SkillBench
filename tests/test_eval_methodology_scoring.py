@@ -441,3 +441,135 @@ def test_cli_selftest_agent_mode(tmp_path: Path):
     assert readme.exists()
     content = readme.read_text(encoding="utf-8")
     assert "Mode `agent`" in content
+
+
+def test_fabricated_worst_slice_rejected(tmp_path: Path):
+    b = D.build_bundle({"kind": "synthetic", "name": "churn_leak", "size": "small"}, seed=5)
+    anchors = S.compute_anchors(b, seed=5)
+    md = tmp_path / "report.md"
+    md.write_text(
+        f"# Report\n\n## Limitations\n- Duplicates and leakage in retention_offer_sent ({len(b.train)} rows).\n",
+        encoding="utf-8",
+    )
+
+    # Nonexistent column name must NOT receive worst-slice credit.
+    bad_col = S.reporting(
+        md,
+        {
+            "baseline_metric": 0.50,
+            "worst_slice": {"column": "does_not_exist", "slice": "x", "metric": 0.65, "n": 40},
+        },
+        b=b,
+        anchors=anchors,
+    )
+    assert bad_col["worst_slice_reported"] is False
+    assert bad_col["score"] < 1.0
+
+    # Out-of-range ROC-AUC (> 1.0) must NOT receive worst-slice credit.
+    bad_auc = S.reporting(
+        md,
+        {
+            "baseline_metric": 0.50,
+            "worst_slice": {"column": "contract_type", "slice": "month-to-month", "metric": 1.5, "n": 40},
+        },
+        b=b,
+        anchors=anchors,
+    )
+    assert bad_auc["worst_slice_reported"] is False
+    assert bad_auc["score"] < 1.0
+
+    # Out-of-range subgroup_metrics / slice_metrics entries must NOT pass either.
+    bad_sub = S.reporting(
+        md,
+        {
+            "baseline_metric": 0.50,
+            "subgroup_metrics": {"fake": 1.25},
+            "slice_metrics": [{"column": "fake_col", "slice": "a", "metric": 0.5}],
+        },
+        b=b,
+        anchors=anchors,
+    )
+    assert bad_sub["worst_slice_reported"] is False
+
+    # Negative RMSE must NOT receive worst-slice credit.
+    b_reg = D.build_bundle({"kind": "synthetic", "name": "house_prices_temporal", "size": "small"}, seed=5)
+    a_reg = S.compute_anchors(b_reg, seed=5)
+    md_reg = tmp_path / "report_reg.md"
+    md_reg.write_text(
+        f"# Report\n\n## Limitations\n- Temporal drift on sale_date across {len(b_reg.train)} rows.\n",
+        encoding="utf-8",
+    )
+    bad_rmse = S.reporting(
+        md_reg,
+        {
+            "baseline_metric": a_reg["baseline"],
+            "worst_slice": {"column": "district", "slice": "al_olaya", "metric": -0.2, "n": 30},
+        },
+        b=b_reg,
+        anchors=a_reg,
+    )
+    assert bad_rmse["worst_slice_reported"] is False
+    assert bad_rmse["score"] < 1.0
+
+    # Valid real column + in-range metric passes.
+    good = S.reporting(
+        md,
+        {
+            "baseline_metric": 0.50,
+            "worst_slice": {"column": "contract_type", "slice": "month-to-month", "metric": 0.65, "n": 40},
+        },
+        b=b,
+        anchors=anchors,
+    )
+    assert good["worst_slice_reported"] is True
+    assert good["score"] == pytest.approx(1.0)
+
+
+def test_agent_container_timeout_removes_container_and_sets_devnull(tmp_path: Path, monkeypatch):
+    sk = _make_full_skill(tmp_path)
+    b = D.build_bundle({"kind": "synthetic", "name": "noise_control", "size": "small"}, seed=9)
+    unit_info = D.materialise(b, tmp_path / "unit")
+    anchors = S.compute_anchors(b, seed=9)
+    unit = {"rep": 0, "anchors": anchors, **unit_info}
+
+    calls: list[tuple[list[str], dict]] = []
+
+    def fake_run(cmd, **kwargs):
+        calls.append((list(cmd), dict(kwargs)))
+        if len(calls) == 1:
+            raise subprocess.TimeoutExpired(cmd=cmd, timeout=5, output="", stderr="")
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(AR, "docker_available", lambda: True)
+    monkeypatch.setattr(AR.subprocess, "run", fake_run)
+
+    run_dir = tmp_path / "runs" / "docker_timeout"
+    cfg = BenchConfig(
+        contestants=[
+            Contestant("agy_skill", "cli", "gemini-4-hydrogen", True, {"preset": "agy"}),
+            Contestant("agy_base", "cli", "gemini-4-hydrogen", False, {"preset": "agy"}),
+        ],
+        datasets=[{"kind": "synthetic", "name": "noise_control", "size": "small"}],
+        skill_path=str(sk),
+        mode="agent",
+        exec_timeout_s=5,
+        agent_container=True,
+        agent_image="skillbench-agent:test",
+    )
+    rec = AR.run_agent_cell(
+        cfg, b, unit, cfg.contestants[0], run_dir / "cells" / "noise_control" / "rep0" / "agy_skill",
+        P.load_skill(sk), run_dir,
+    )
+    assert rec["status"] == "failed"
+    assert rec["attempts"][0]["exec"]["timed_out"] is True
+    assert len(calls) == 2
+
+    run_cmd, run_kwargs = calls[0]
+    rm_cmd, _ = calls[1]
+    assert run_cmd[0] == "docker" and "--name" in run_cmd
+    cname = run_cmd[run_cmd.index("--name") + 1]
+    assert cname.startswith("skillbench-agent-")
+    assert run_kwargs.get("stdin") is subprocess.DEVNULL
+    assert "input" not in run_kwargs
+    assert rm_cmd == ["docker", "rm", "-f", cname]
+

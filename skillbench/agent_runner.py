@@ -16,6 +16,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import uuid
 from datetime import datetime
 from pathlib import Path
 
@@ -202,9 +203,12 @@ def build_docker_cmd(
     inner_cmd: list[str],
     env: dict[str, str] | None = None,
     network_none: bool = False,
+    container_name: str | None = None,
 ) -> list[str]:
     """Construct a `docker run` command mounting public data and skill read-only and workdir writable."""
     cmd = ["docker", "run", "--rm"]
+    if container_name:
+        cmd += ["--name", container_name]
     if network_none:
         cmd += ["--network", "none"]
     cmd += [
@@ -484,7 +488,9 @@ def _run_cli_agent_session(
     if in_container and not docker_available():
         raise RuntimeError("agent_container=True requested, but `docker` is not available on PATH.")
 
+    container_name: str | None = None
     if in_container:
+        container_name = f"skillbench-agent-{os.getpid()}-{uuid.uuid4().hex[:12]}"
         c_prompt = Path("/workspace/work/.agent_prompt.txt")
         c_work = Path("/workspace/work")
         c_pub = Path("/workspace/data")
@@ -500,6 +506,7 @@ def _run_cli_agent_session(
             inner_cmd=inner_cmd,
             env={"PYTHONHASHSEED": "0", "PYTHONIOENCODING": "utf-8", "MPLBACKEND": "Agg"},
             network_none=bool(c.options.get("docker_network_none", False)),
+            container_name=container_name,
         )
     else:
         cmd = _format_cli_command(
@@ -507,32 +514,54 @@ def _run_cli_agent_session(
         )
 
     use_stdin = "{prompt_file}" not in template
+    run_kwargs: dict = {
+        "cwd": work_dir,
+        "capture_output": True,
+        "text": True,
+        "encoding": "utf-8",
+        "errors": "replace",
+        "timeout": timeout_s,
+        "env": os.environ.copy(),
+    }
+    if use_stdin:
+        run_kwargs["input"] = prompt_text
+    else:
+        run_kwargs["stdin"] = subprocess.DEVNULL
+
     t0 = time.time()
     timed_out = False
     try:
-        proc = subprocess.run(
-            cmd,
-            input=prompt_text if use_stdin else None,
-            cwd=work_dir,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=timeout_s,
-            env=os.environ.copy() if in_container else os.environ.copy(),
-        )
+        proc = subprocess.run(cmd, **run_kwargs)
         rc, out, err = proc.returncode, proc.stdout, proc.stderr
     except subprocess.TimeoutExpired as e:
         timed_out = True
         rc = -1
         out = (e.stdout or b"").decode("utf-8", "replace") if isinstance(e.stdout, bytes) else (e.stdout or "")
         err = f"TIMEOUT after {timeout_s}s"
+        if in_container and container_name:
+            try:
+                subprocess.run(
+                    ["docker", "rm", "-f", container_name],
+                    stdin=subprocess.DEVNULL,
+                    capture_output=True,
+                    text=True,
+                    timeout=30,
+                    check=False,
+                )
+            except (OSError, subprocess.SubprocessError):
+                pass
     except FileNotFoundError as e:
         raise RuntimeError(f"Agent CLI command not found: {cmd[0]}") from e
 
     transcript, tool_calls = parse_cli_events(out, cli_name=cli_name)
     transcript.insert(0, {"role": "user", "content": prompt_text})
-    meta = {"cli": cli_name, "container": in_container, "command": cmd, "duration_s": round(time.time() - t0, 2)}
+    meta = {
+        "cli": cli_name,
+        "container": in_container,
+        "container_name": container_name,
+        "command": cmd,
+        "duration_s": round(time.time() - t0, 2),
+    }
     return rc, timed_out, out, err, transcript, tool_calls, meta
 
 
@@ -642,8 +671,17 @@ def run_agent_cell(
             json.dumps(produced, indent=2, ensure_ascii=False), encoding="utf-8"
         )
 
+        work_root = work_dir.resolve()
         for name in OUTPUT_FILES + ("solution.py",):
             src_out = work_dir / name
+            if src_out.is_symlink():
+                continue
+            try:
+                resolved_out = src_out.resolve()
+            except OSError:
+                continue
+            if not resolved_out.is_relative_to(work_root):
+                continue
             if src_out.is_file():
                 shutil.copy2(src_out, agent_dir / name)
 

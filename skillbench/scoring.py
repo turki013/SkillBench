@@ -436,15 +436,46 @@ def _baseline_within_tolerance(metric: str, claimed: float, expected: float) -> 
     return err <= BASELINE_TOL_RMSE_REL, err
 
 
-def _entry_has_metric(obj: dict) -> bool:
-    for key in ("metric", "score", "metric_value", "val_metric", "value"):
-        if _num(obj.get(key)) is not None:
+def _metric_in_bounds(metric: str, val: float) -> bool:
+    if not math.isfinite(val):
+        return False
+    if metric in ("roc_auc", "average_precision"):
+        return 0.0 <= val <= 1.0
+    if metric in ("rmse", "rmse_log"):
+        return val >= 0.0
+    return True
+
+
+def _entry_column_valid(obj: dict, valid_cols: set[str]) -> bool:
+    """When `column` or `feature` is present, verify it matches a real column of `b.train`."""
+    specified = False
+    for key in ("column", "feature"):
+        if key not in obj or obj.get(key) is None:
+            continue
+        raw = str(obj.get(key)).strip()
+        if not raw:
+            continue
+        specified = True
+        if raw in valid_cols:
             return True
+    return not specified
+
+
+def _entry_has_metric(obj: dict, metric: str | None = None) -> bool:
+    for key in ("metric", "score", "metric_value", "val_metric", "value"):
+        if key in obj and obj.get(key) is not None:
+            v = _num(obj.get(key))
+            if v is not None:
+                return _metric_in_bounds(metric, v) if metric else True
+            # Non-numeric `value` may legitimately hold the slice label; continue checking metric keys.
+            if key != "value":
+                return False
     for k, v in obj.items():
         if str(k).lower() in ("n", "count", "rows", "n_rows", "support", "index", "id"):
             continue
-        if _num(v) is not None:
-            return True
+        nv = _num(v)
+        if nv is not None:
+            return _metric_in_bounds(metric, nv) if metric else True
     return False
 
 
@@ -458,8 +489,14 @@ def _entry_has_identifier(obj: dict) -> bool:
 
 def _check_worst_slice(text: str, rep: dict, b: Bundle, slice_cols: list[str]) -> tuple[bool, list[str]]:
     evidence: list[str] = []
+    valid_cols = set(b.train.columns)
     ws = rep.get("worst_slice")
-    if isinstance(ws, dict) and _entry_has_identifier(ws) and _entry_has_metric(ws):
+    if (
+        isinstance(ws, dict)
+        and _entry_has_identifier(ws)
+        and _entry_column_valid(ws, valid_cols)
+        and _entry_has_metric(ws, b.metric)
+    ):
         evidence.append("json:worst_slice")
         return True, evidence
 
@@ -467,15 +504,25 @@ def _check_worst_slice(text: str, rep: dict, b: Bundle, slice_cols: list[str]) -
         sm = rep.get(field)
         if isinstance(sm, dict) and sm:
             for k, v in sm.items():
-                if _num(v) is not None and str(k).strip():
+                nv = _num(v)
+                if nv is not None and str(k).strip() and _metric_in_bounds(b.metric, nv):
                     evidence.append(f"json:{field}")
                     return True, evidence
-                if isinstance(v, dict) and _entry_has_metric(v):
+                if (
+                    isinstance(v, dict)
+                    and _entry_column_valid(v, valid_cols)
+                    and _entry_has_metric(v, b.metric)
+                ):
                     evidence.append(f"json:{field}")
                     return True, evidence
         elif isinstance(sm, list) and sm:
             for item in sm:
-                if isinstance(item, dict) and _entry_has_identifier(item) and _entry_has_metric(item):
+                if (
+                    isinstance(item, dict)
+                    and _entry_has_identifier(item)
+                    and _entry_column_valid(item, valid_cols)
+                    and _entry_has_metric(item, b.metric)
+                ):
                     evidence.append(f"json:{field}")
                     return True, evidence
 
@@ -484,7 +531,8 @@ def _check_worst_slice(text: str, rep: dict, b: Bundle, slice_cols: list[str]) -
     for line in low.splitlines():
         if not re.search(r"(worst[- ]slice|worst[- ]subgroup|subgroup|slice|per[- ]group|شريحة|أسوأ شريحة)", line):
             continue
-        if not _NUM_RE.search(line):
+        nums = [_num(m.group(0).rstrip("%")) for m in _NUM_RE.finditer(line)]
+        if not any(nv is not None and _metric_in_bounds(b.metric, nv) for nv in nums):
             continue
         if any(_text_mentions_token(line, c) for c in slice_col_lows):
             evidence.append("md:slice_line")
