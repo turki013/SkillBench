@@ -36,11 +36,31 @@ def _run_and_report(cfg: BenchConfig, base_dir: Path, run_dir: Path | None, jobs
     return rdir, artifacts
 
 
+def _add_sandbox_args(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--sandbox", choices=["none", "docker"], default=None,
+                        help="Execution sandbox mode (none or docker)")
+    parser.add_argument("--sandbox-image", default=None, help="Docker image for --sandbox docker")
+    parser.add_argument("--sandbox-memory", default=None, help="Docker memory limit (e.g. 2g)")
+    parser.add_argument("--sandbox-cpus", default=None, help="Docker CPU limit (e.g. 2)")
+
+
+def _apply_sandbox_args(cfg: BenchConfig, args: argparse.Namespace) -> None:
+    if getattr(args, "sandbox", None) is not None:
+        cfg.sandbox = args.sandbox
+    if getattr(args, "sandbox_image", None) is not None:
+        cfg.sandbox_image = args.sandbox_image
+    if getattr(args, "sandbox_memory", None) is not None:
+        cfg.sandbox_memory = args.sandbox_memory
+    if getattr(args, "sandbox_cpus", None) is not None:
+        cfg.sandbox_cpus = args.sandbox_cpus
+
+
 def cmd_shell(args: argparse.Namespace) -> int:
     cfg = BenchConfig.load(args.config) if getattr(args, "config", None) else None
     sh = SH.BenchShell(cfg=cfg, base_dir=Path.cwd(), jobs=getattr(args, "jobs", 2))
     if getattr(args, "lang", None):
         sh.cfg.lang = args.lang
+    _apply_sandbox_args(sh.cfg, args)
     return sh.run_loop()
 
 
@@ -66,6 +86,7 @@ def cmd_run(args: argparse.Namespace) -> int:
     cfg = BenchConfig.load(args.config)
     if args.readme:
         cfg.readme_path = args.readme
+    _apply_sandbox_args(cfg, args)
     _run_and_report(cfg, Path.cwd(), Path(args.resume) if args.resume else None, jobs=args.jobs,
                     readme_override=args.readme)
     return 0
@@ -88,6 +109,7 @@ def cmd_resume(args: argparse.Namespace) -> int:
         cleared = RN.clear_error_cells(rdir)
         TH.make_console().print(f"  [bold {TH.BLUE}]●[/] Cleared {cleared} errored cell(s) for retry.")
     cfg = BenchConfig.load(rdir / "config.json")
+    _apply_sandbox_args(cfg, args)
     _run_and_report(cfg, base, rdir, jobs=args.jobs, readme_override=args.readme)
     return 0
 
@@ -121,6 +143,7 @@ def cmd_selftest(args: argparse.Namespace) -> int:
         lang=args.lang,
         title="Skill-Bench Offline Self-Test (mock-careful vs mock-naive)",
     )
+    _apply_sandbox_args(cfg, args)
     _, artifacts = _run_and_report(cfg, out_base, None, jobs=args.jobs, readme_override=readme)
     s = artifacts["summary"]
     p0 = s["paired"][0]["total"]
@@ -165,6 +188,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--config", help="Optional config JSON to preload")
     s.add_argument("--jobs", type=int, default=2, help="Parallel worker threads")
     s.add_argument("--lang", choices=["ar", "en"], help="Override UI language")
+    _add_sandbox_args(s)
 
     h = sub.add_parser("help", help="Show Store-CLI style command reference or detailed help for one command")
     h.add_argument("topic", nargs="?", help="Optional command name (e.g. models, datasets, run)")
@@ -181,12 +205,14 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--resume", help="Existing run directory to resume")
     r.add_argument("--readme", help="Override README path")
     r.add_argument("--jobs", type=int, default=1, help="Parallel worker threads")
+    _add_sandbox_args(r)
 
     rs = sub.add_parser("resume", help="Resume the latest (or specified) interrupted/errored run")
     rs.add_argument("run_dir", nargs="?", help="Optional run directory (defaults to latest incomplete/errored run)")
     rs.add_argument("--retry-errors", action="store_true", help="Retry provider_error / harness_error cells")
     rs.add_argument("--readme", help="Override README path")
     rs.add_argument("--jobs", type=int, default=2, help="Parallel worker threads")
+    _add_sandbox_args(rs)
 
     st = sub.add_parser("selftest", help="Offline self-test with mock-careful vs mock-naive")
     st.add_argument("--reps", type=int, default=2, help="Repetitions per dataset")
@@ -197,6 +223,7 @@ def build_parser() -> argparse.ArgumentParser:
     st.add_argument("--with-builtin", action="store_true", help="Include sklearn builtin datasets")
     st.add_argument("--lang", choices=["en", "ar"], default="en")
     st.add_argument("--jobs", type=int, default=2)
+    _add_sandbox_args(st)
 
     rp = sub.add_parser("report", help="Re-generate report.md, summary.json, and README block from a run")
     rp.add_argument("run_dir", help="Path to a completed run directory")

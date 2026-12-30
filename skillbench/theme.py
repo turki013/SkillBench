@@ -125,7 +125,7 @@ COMMANDS_SPEC: list[dict] = [
     {
         "name": "/config",
         "cat": "data",
-        "usage": "/config [show|reps|seed|temp|jobs|timeout|readme|lang|title|save|load]",
+        "usage": "/config [show|reps|seed|temp|jobs|timeout|sandbox|sandbox_image|readme|lang|title|save|load]",
         "en": "Configure repetitions, seed, parallel jobs, README path, or save/load JSON",
         "ar": "ضبط عدد التكرارات، البذرة، التوازي، مسار README، أو حفظ/تحميل الإعدادات",
         "subs": {
@@ -136,6 +136,8 @@ COMMANDS_SPEC: list[dict] = [
             "max_tokens": ("<N>  Max output tokens per LLM call (default 16384)", "Max output tokens"),
             "jobs": ("<N>  Parallel worker threads (default 2)", "Parallel worker threads"),
             "timeout": ("<sec>  Per-script execution timeout (default 600)", "<sec>  مهلة تنفيذ كل سكربت بالثواني"),
+            "sandbox": ("<none|docker>  Execution sandbox mode (default none)", "<none|docker>  وضع عزل تنفيذ الأكواد"),
+            "sandbox_image": ("<image>  Docker image for --sandbox docker", "<image>  صورة دوكر لوضع العزل"),
             "readme": ("<path>  Target README.md for auto-injected results", "<path>  مسار README لتحديث النتائج تلقائياً"),
             "lang": ("<ar|en>  Switch UI and report language", "<ar|en>  تبديل لغة الواجهة والتقرير"),
             "title": ("<text>  Set benchmark report title", "<text>  تغيير عنوان البنشمارك"),
@@ -705,9 +707,41 @@ def render_status(console: Console, cfg: BenchConfig, skill_info: dict | None, j
     tbl.add_row("Repetitions × Seed", f"{cfg.repetitions} reps  ·  seed={cfg.seed}  ·  total cells={total_cells}")
     tbl.add_row("LLM / Execution", f"temperature={cfg.temperature}  ·  max_tokens={cfg.max_tokens}  ·  "
                                    f"timeout={cfg.exec_timeout_s}s  ·  jobs={jobs}")
+    sandbox_txt = (
+        f"[{EMERALD}]docker[/] ({cfg.sandbox_image}, cpus={cfg.sandbox_cpus}, "
+        f"mem={cfg.sandbox_memory}, pids={cfg.sandbox_pids_limit})"
+        if cfg.sandbox == "docker"
+        else f"[{AMBER}]none (unsandboxed host execution)[/]"
+    )
+    tbl.add_row("Sandbox", sandbox_txt)
     tbl.add_row("README target", cfg.readme_path)
     tbl.add_row("Language", cfg.lang)
     console.print(tbl)
+    console.print()
+
+
+def render_sandbox_warning(console: Console) -> None:
+    """Display a prominent warning before executing model-generated code directly on the host."""
+    msg = Text()
+    msg.append("WARNING: UNSANDBOXED HOST EXECUTION\n\n", style=f"bold {ROSE}")
+    msg.append(
+        "Model-generated Python scripts will run directly on your host machine "
+        "without container isolation.\n",
+        style=TEXT,
+    )
+    msg.append("Static checks are NOT a security sandbox.\n\n", style=f"bold {AMBER}")
+    msg.append("To isolate execution in a hardened Docker container (no network, read-only data, limits):\n", style=SUBTLE)
+    msg.append("  /config sandbox docker", style=f"bold {EMERALD}")
+    msg.append("   or pass   ", style=SUBTLE)
+    msg.append("--sandbox docker", style=f"bold {EMERALD}")
+    console.print()
+    console.print(Panel(
+        msg,
+        title=f"[bold {AMBER}] SECURITY WARNING [/]",
+        border_style=AMBER,
+        box=box.ROUNDED,
+        padding=(0, 2),
+    ))
     console.print()
 
 
