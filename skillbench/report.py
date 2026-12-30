@@ -8,6 +8,7 @@ from pathlib import Path
 import numpy as np
 
 from . import stats as ST
+from . import telemetry as T
 from .config import BenchConfig, normalize_readme_path
 
 README_START = "<!-- SKILLBENCH:START -->"
@@ -38,6 +39,63 @@ def _fmt_ci_unsigned(lo, hi, digits: int = 3) -> str:
     if lo is None or hi is None:
         return "-"
     return f"[{lo:.{digits}f}, {hi:.{digits}f}]"
+
+
+def _fmt_int(v, na: str = "-") -> str:
+    if v is None:
+        return na
+    return f"{int(v):,}"
+
+
+def _fmt_usd(v, na: str = "-") -> str:
+    if v is None or (isinstance(v, float) and not np.isfinite(v)):
+        return na
+    if v == 0:
+        return "$0.00"
+    if abs(v) < 0.01:
+        return f"${v:.4f}"
+    return f"${v:.2f}"
+
+
+def _fmt_usd_signed(v, na: str = "-") -> str:
+    if v is None or (isinstance(v, float) and not np.isfinite(v)):
+        return na
+    if v == 0:
+        return "+$0.00"
+    sign = "+" if v > 0 else "-"
+    av = abs(v)
+    if av < 0.01:
+        return f"{sign}${av:.4f}"
+    return f"{sign}${av:.2f}"
+
+
+def _fmt_ratio(v, na: str = "-") -> str:
+    if v is None or (isinstance(v, float) and not np.isfinite(v)):
+        return na
+    return f"{v:.2f}x"
+
+
+def _fmt_sec(v, digits: int = 2, na: str = "-") -> str:
+    if v is None or (isinstance(v, float) and not np.isfinite(v)):
+        return na
+    return f"{v:.{digits}f}s"
+
+
+def _tradeoff_note(p: dict) -> str:
+    tr = p.get("tradeoff") or {}
+    parts = []
+    if tr.get("token_ratio") is not None:
+        parts.append(f"{_fmt_ratio(tr['token_ratio'])} tokens")
+    if tr.get("time_ratio") is not None:
+        parts.append(f"{_fmt_ratio(tr['time_ratio'])} wall time")
+    if tr.get("cost_diff_usd") is not None:
+        cost_part = f"{_fmt_usd_signed(tr['cost_diff_usd'])} cost"
+        if tr.get("cost_ratio") is not None:
+            cost_part += f" ({_fmt_ratio(tr['cost_ratio'])})"
+        parts.append(cost_part)
+    if not parts:
+        return "token/cost telemetry n/a"
+    return ", ".join(parts)
 
 
 def _verdict_text(verdict: str, a_label: str, b_label: str, lang: str) -> str:
@@ -93,6 +151,7 @@ def _compute_paired_list(
             a_tot, b_tot = {}, {}
             a_comp = {comp: {} for comp in COMPONENTS}
             b_comp = {comp: {} for comp in COMPONENTS}
+            a_recs, b_recs = [], []
             for ds, rep in unit_keys:
                 ra = cells.get((ds, rep, a.label))
                 rb = cells.get((ds, rep, b.label))
@@ -103,6 +162,8 @@ def _compute_paired_list(
                     mb = rb.get("mode") or cfg.mode or "script"
                     if ma != mode_filter or mb != mode_filter:
                         continue
+                a_recs.append(ra)
+                b_recs.append(rb)
                 a_tot.setdefault(ds, []).append(float(ra["score"]["total"]))
                 b_tot.setdefault(ds, []).append(float(rb["score"]["total"]))
                 for comp in COMPONENTS:
@@ -116,6 +177,13 @@ def _compute_paired_list(
                 comp: ST.paired_comparison(a_comp[comp], b_comp[comp], n_boot=cfg.n_boot, seed=cfg.seed)
                 for comp in COMPONENTS
             }
+            tradeoff = T.compute_paired_tradeoff(
+                tot_cmp["mean_diff"],
+                a_recs,
+                b_recs,
+                a_options=a.options,
+                b_options=b.options,
+            )
             paired.append({
                 "a_label": a.label,
                 "a_model": a.model,
@@ -123,6 +191,7 @@ def _compute_paired_list(
                 "b_model": b.model,
                 "total": tot_cmp,
                 "components": comp_cmp,
+                "tradeoff": tradeoff,
             })
     return paired
 
@@ -142,6 +211,7 @@ def summarise_run(run_dir: Path) -> dict:
         disq_n = 0
         attempts = []
         latencies = []
+        scored_recs = []
         modes_seen: list[str] = []
         tool_counts: list[int] = []
         transcript_counts: list[int] = []
@@ -172,6 +242,7 @@ def summarise_run(run_dir: Path) -> dict:
             attempts.append(int(rec.get("n_attempts") or len(rec.get("attempts") or [])))
             cell_lat = sum(float(a.get("latency_s") or 0.0) for a in (rec.get("attempts") or []))
             latencies.append(cell_lat)
+            scored_recs.append(rec)
             if isinstance(rec.get("agent"), dict):
                 ag = rec["agent"]
                 tool_counts.append(int(ag.get("n_tool_calls") or 0))
@@ -183,6 +254,12 @@ def summarise_run(run_dir: Path) -> dict:
         for comp in COMPONENTS:
             cb = ST.cluster_bootstrap(comp_by_ds[comp], n_boot=cfg.n_boot, seed=cfg.seed)
             comp_means[comp] = cb["mean"]
+
+        tel = T.aggregate_contestant_telemetry(
+            scored_recs,
+            options=cont.options,
+            total_score_mean=boot_total["mean"],
+        )
 
         contestant_summaries.append({
             "label": cont.label,
@@ -201,6 +278,11 @@ def summarise_run(run_dir: Path) -> dict:
             "components_mean": comp_means,
             "avg_attempts": float(np.mean(attempts)) if attempts else None,
             "avg_latency_s": float(np.mean(latencies)) if latencies else None,
+            "tokens": tel["tokens"],
+            "time": tel["time"],
+            "attempts": tel["attempts"],
+            "cost": tel["cost"],
+            "efficiency": tel["efficiency"],
             "avg_tool_calls": float(np.mean(tool_counts)) if tool_counts else None,
             "avg_transcript_entries": float(np.mean(transcript_counts)) if transcript_counts else None,
             "avg_produced_files": float(np.mean(produced_counts)) if produced_counts else None,
@@ -479,6 +561,35 @@ def build_markdown_report(summary: dict, cfg: BenchConfig, lang: str = "en") -> 
         )
     lines.append("")
 
+    # 3b. Cost, Tokens & Latency (Score vs Cost) — directly adjacent to Contestants Overview
+    lines.append("## " + ("التكلفة والتوكنز والزمن (Cost, Tokens & Latency)" if ar else "Cost, Tokens & Latency (Score vs Cost)"))
+    lines.append("| Contestant | Total Score | Tokens (In / Out) | Wall Time (Total / Avg) | Attempts (Repair) | Est. Cost (USD) | Score / 1k Tok | Score / $ |")
+    lines.append("|---|---:|---:|---:|---:|---:|---:|---:|")
+    for c in summary["contestants"]:
+        tok = c.get("tokens") or {}
+        tm = c.get("time") or {}
+        att = c.get("attempts") or {}
+        cost = c.get("cost") or {}
+        eff = c.get("efficiency") or {}
+        tok_str = f"{_fmt_int(tok.get('in'))} / {_fmt_int(tok.get('out'))}"
+        wall_str = f"{_fmt_sec(tm.get('total_wall_s'), 2)} / {_fmt_sec(tm.get('avg_wall_s'), 2)}"
+        att_str = f"{_fmt_int(att.get('total'))} ({_fmt_int(att.get('repair_total'))})"
+        cost_str = _fmt_usd(cost.get("total_usd")) if cost.get("pricing_known") else "-"
+        lines.append(
+            f"| {c['label']} | **{_fmt(c['total_mean'])}** | {tok_str} | {wall_str} | "
+            f"{att_str} | {cost_str} | {_fmt(eff.get('score_per_1k_tokens'), 3)} | "
+            f"{_fmt(eff.get('score_per_usd'), 2)} |"
+        )
+    if summary["paired"]:
+        lines.append("")
+        for p in summary["paired"]:
+            tr = p.get("tradeoff") or {}
+            lines.append(
+                f"- **Tradeoff ({p['a_label']} vs {p['b_label']}):** "
+                f"`{_fmt_signed(tr.get('score_diff'))}` score at {_tradeoff_note(p)}."
+            )
+    lines.append("")
+
     # 4. Paired comparisons (overall + by component)
     lines.append("## " + ("المقارنة المقترنة (Paired Comparison: Skill vs No Skill)" if ar else "Paired Comparison (Skill vs No Skill)"))
     lines.append("| Pair (A vs B) | Scope | Mean Diff (A-B) | 95% Cluster CI | n (datasets) | W / T / L | Wilcoxon p | Sign p | Verdict |")
@@ -681,6 +792,20 @@ def build_readme_block(summary: dict, cfg: BenchConfig, lang: str = "en") -> str
             f"**{_fmt(c['total_mean'])}** `{_fmt_ci_unsigned(c['total_ci'][0], c['total_ci'][1])}` | "
             f"{_fmt(cm['performance'])} | {_fmt(cm['traps'])} | {_fmt(cm['calibration'])} | {_fmt(cm['reporting'])} | "
             f"{c['n_valid_predictions']}/{c['n_scored']} |"
+        )
+    lines.append("")
+    lines.append("### " + ("التكلفة والتوكنز والزمن (Cost, Tokens & Latency)" if ar else "Cost, Tokens & Latency"))
+    lines.append("| Contestant | Total | Tokens (Total) | Wall Time (Avg) | Repair Att | Est. Cost |")
+    lines.append("|---|---:|---:|---:|---:|---:|")
+    for c in summary["contestants"]:
+        tok = c.get("tokens") or {}
+        tm = c.get("time") or {}
+        att = c.get("attempts") or {}
+        cost = c.get("cost") or {}
+        lines.append(
+            f"| {c['label']} | **{_fmt(c['total_mean'])}** | {_fmt_int(tok.get('total'))} | "
+            f"{_fmt_sec(tm.get('avg_wall_s'), 2)} | {_fmt_int(att.get('repair_total'))} | "
+            f"{_fmt_usd(cost.get('total_usd')) if cost.get('pricing_known') else '-'} |"
         )
     lines.append("")
     lines.append("### " + ("تفاصيل الداتاسيتات (Per-Dataset)" if ar else "Per-Dataset"))
