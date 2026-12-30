@@ -295,3 +295,44 @@ def test_report_renders_paid_provider_costs_and_ratios(tmp_path: Path):
     assert "5.00x tokens" in report_md
     assert "3.00x wall time" in report_md
     assert "$0.02" in report_md
+
+
+def test_report_null_safe_seconds_for_zero_scored_cells(tmp_path: Path):
+    run_dir = tmp_path / "run_err"
+    (run_dir / "data" / "ds1" / "rep0").mkdir(parents=True)
+    readme = tmp_path / "README.md"
+    cfg = BenchConfig(
+        contestants=[Contestant("err_only", "openai", "gpt-4o", False)],
+        datasets=[{"kind": "synthetic", "name": "noise_control", "size": "small"}],
+        repetitions=1,
+        seed=1,
+        skill_path="",
+        readme_path=str(readme),
+        lang="en",
+        title="All Error Run",
+    )
+    cfg.save(run_dir / "config.json")
+    (run_dir / "data" / "ds1" / "rep0" / "unit.json").write_text(json.dumps({
+        "dataset": "ds1", "title": "DS1", "rep": 0, "seed": 1, "source": "synthetic",
+        "spec": {}, "task_type": "binary", "metric": "roc_auc", "target": "y",
+        "n_train": 100, "n_test": 50, "truth": {"issues": []},
+        "anchors": {"baseline": 0.5, "reference": 0.8},
+        "public_sha256": {"train.csv": "abc123"},
+    }), encoding="utf-8")
+    cdir = run_dir / "cells" / "ds1" / "rep0" / "err_only"
+    cdir.mkdir(parents=True)
+    (cdir / "cell.json").write_text(json.dumps({
+        "dataset": "ds1", "rep": 0, "label": "err_only", "provider": "openai", "model": "gpt-4o",
+        "use_skill": False, "status": "provider_error", "error": "timeout",
+        "n_attempts": 1, "attempts": [{"attempt": 1, "error": "provider_error"}], "score": None,
+    }), encoding="utf-8")
+
+    artifacts = R.write_all_reports(run_dir)
+    report_md = Path(artifacts["report_md"]).read_text(encoding="utf-8")
+    readme_txt = readme.read_text(encoding="utf-8")
+    assert "-s / -s" not in report_md
+    assert "| -s |" not in report_md
+    assert "| -s |" not in readme_txt
+    assert "| err_only | **-** | - / - | - / - | 0 (0) | - | - | - |" in report_md
+    assert "| err_only | **-** | - | - | 0 | - |" in readme_txt
+

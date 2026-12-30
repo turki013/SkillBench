@@ -75,6 +75,12 @@ def _fmt_ratio(v, na: str = "-") -> str:
     return f"{v:.2f}x"
 
 
+def _fmt_sec(v, digits: int = 2, na: str = "-") -> str:
+    if v is None or (isinstance(v, float) and not np.isfinite(v)):
+        return na
+    return f"{v:.{digits}f}s"
+
+
 def _tradeoff_note(p: dict) -> str:
     tr = p.get("tradeoff") or {}
     parts = []
@@ -416,7 +422,7 @@ def build_markdown_report(summary: dict, cfg: BenchConfig, lang: str = "en") -> 
         cost = c.get("cost") or {}
         eff = c.get("efficiency") or {}
         tok_str = f"{_fmt_int(tok.get('in'))} / {_fmt_int(tok.get('out'))}"
-        wall_str = f"{_fmt(tm.get('total_wall_s'), 2)}s / {_fmt(tm.get('avg_wall_s'), 2)}s"
+        wall_str = f"{_fmt_sec(tm.get('total_wall_s'), 2)} / {_fmt_sec(tm.get('avg_wall_s'), 2)}"
         att_str = f"{_fmt_int(att.get('total'))} ({_fmt_int(att.get('repair_total'))})"
         cost_str = _fmt_usd(cost.get("total_usd")) if cost.get("pricing_known") else "-"
         lines.append(
@@ -566,7 +572,7 @@ def build_readme_block(summary: dict, cfg: BenchConfig, lang: str = "en") -> str
         cost = c.get("cost") or {}
         lines.append(
             f"| {c['label']} | **{_fmt(c['total_mean'])}** | {_fmt_int(tok.get('total'))} | "
-            f"{_fmt(tm.get('avg_wall_s'), 2)}s | {_fmt_int(att.get('repair_total'))} | "
+            f"{_fmt_sec(tm.get('avg_wall_s'), 2)} | {_fmt_int(att.get('repair_total'))} | "
             f"{_fmt_usd(cost.get('total_usd')) if cost.get('pricing_known') else '-'} |"
         )
     lines.append("")
