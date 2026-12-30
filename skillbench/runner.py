@@ -14,6 +14,7 @@ from . import datasets as D
 from . import prompts as P
 from . import sandbox as X
 from . import scoring as S
+from . import telemetry as T
 from .config import BenchConfig, Contestant
 from .providers import ProviderError, make_provider
 
@@ -100,6 +101,7 @@ class Runner:
         done = cdir / "cell.json"
         if done.exists():
             return json.loads(done.read_text(encoding="utf-8"))
+        t_cell_start = time.perf_counter()
         cdir.mkdir(parents=True, exist_ok=True)
         prov = make_provider(c.provider, c.model, c.options)
         system = P.system_prompt(self.skill if c.use_skill else None)
@@ -167,6 +169,8 @@ class Runner:
             rec["final_dir"] = None
             rec["score"] = None
         rec["n_attempts"] = len(rec["attempts"])
+        rec["wall_time_s"] = round(time.perf_counter() - t_cell_start, 4)
+        rec["telemetry"] = T.extract_cell_telemetry(rec, options=c.options)
         rec["finished_at"] = datetime.now().isoformat(timespec="seconds")
         done.write_text(json.dumps(rec, indent=2, default=float), encoding="utf-8")
         return rec
