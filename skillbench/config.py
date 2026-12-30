@@ -57,12 +57,18 @@ class BenchConfig:
     sandbox_memory: str = "2g"
     sandbox_cpus: str = "2"
     sandbox_pids_limit: int = 128
+    mode: str = "script"
+    agent_cli: str | None = None
+    agent_container: bool = False
+    agent_image: str = "skillbench-agent:latest"
 
     def __post_init__(self) -> None:
         self.readme_path = normalize_readme_path(self.readme_path)
 
     def validate(self) -> list[str]:
         errs = []
+        if self.mode not in ("script", "agent"):
+            errs.append("mode must be 'script' or 'agent'")
         if not 2 <= len(self.contestants) <= 3:
             errs.append("choose 2 or 3 contestants")
         labels = [c.label for c in self.contestants]
